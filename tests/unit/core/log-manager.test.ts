@@ -19,9 +19,17 @@ describe("LogManager", () => {
       await logManager.flush();
       logManager = undefined;
     }
-    // Remove temp directory
+    // Remove temp directory. flush() resolves once the data is written, before the
+    // file is closed, and on Windows a file deleted while open stays in its
+    // directory until it is closed, so removing the directory can fail with
+    // ENOTEMPTY: retry.
     if (tempDir && fs.existsSync(tempDir)) {
-      fs.rmSync(tempDir, { recursive: true, force: true });
+      fs.rmSync(tempDir, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 50,
+      });
     }
   });
 
