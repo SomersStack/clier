@@ -118,6 +118,31 @@ export class EventHandler {
   }
 
   /**
+   * The pipeline items that emit an event: the one it is a built-in event of
+   * (`<name>:success`, `<name>:crashed`, `<name>:error`), and each one whose
+   * `on_stdout` patterns emit it. Empty for any other event, such as one a
+   * workflow emits.
+   *
+   * @param eventName - Event name
+   * @returns Names of the pipeline items
+   */
+  emittersOf(eventName: string): string[] {
+    const emitters: string[] = [];
+    for (const item of this.pipelineItems.values()) {
+      const builtIn = ["success", "crashed", "error"].some(
+        (suffix) => eventName === `${item.name}:${suffix}`,
+      );
+      if (
+        builtIn ||
+        item.events?.on_stdout?.some((event) => event.emit === eventName)
+      ) {
+        emitters.push(item.name);
+      }
+    }
+    return emitters;
+  }
+
+  /**
    * Handle an event from the event bus
    *
    * Applies event emission rules based on event type and pipeline configuration.

@@ -96,6 +96,12 @@ Key properties:
 - **`run` with a service**: Does not auto-await (proceeds immediately)
 - **`stop`**: Internally awaits process exit (no explicit `await` needed)
 
+### When the Awaited Process Is Stopped
+
+A step that waits for an event fails, without waiting for its timeout, once every process that emits the event has been stopped: by `clier service stop`, a workflow's `stop` step, or anything else that stops it. The event can no longer come. The processes that emit an event are the one whose built-in event it is (`<name>:success`, `<name>:crashed`, `<name>:error`) and each one whose `on_stdout` patterns emit it. A stop emits no `<name>:crashed`, so this is also what ends a wait for a crash when the process is stopped instead.
+
+A restart is not a stop for this purpose: the step goes on waiting for the restarted process. Neither is a stop that came before the step began to wait. The step's `on_failure` decides what happens next, as for any failed step.
+
 ## Conditions
 
 Use the `if` field on any step to conditionally skip it.

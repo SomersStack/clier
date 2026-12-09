@@ -495,6 +495,11 @@ export interface ManagedProcessEvents {
     logs: ExitLogs,
     stopRequested: boolean,
   ) => void;
+  /**
+   * A stop ended the process, after its exit event, or cancelled the restart it
+   * was waiting for. It will not start again unless something starts it.
+   */
+  stopped: () => void;
   start: (pid: number) => void;
   restart: (attempt: number) => void;
   error: (error: Error) => void;
@@ -724,6 +729,7 @@ export class ManagedProcess extends EventEmitter {
       logger.info("Stopped a process that was waiting to restart", {
         name: this.config.name,
       });
+      this.emit("stopped");
       return;
     }
     if (this._status !== "running" || !this.child) {
@@ -992,7 +998,13 @@ export class ManagedProcess extends EventEmitter {
       stderr: [...this.pendingStderr],
     };
 
-    this.emit("exit", code, signal, logs, this.stopRequested);
+    // Read before the exit event: a listener of it can set the flag (the circuit
+    // breaker, through preventRestart) for an exit no stop asked for
+    const stopRequested = this.stopRequested;
+    this.emit("exit", code, signal, logs, stopRequested);
+    if (stopRequested) {
+      this.emit("stopped");
+    }
 
     // Clear buffers
     this.resetBuffers();
@@ -1142,7 +1154,13 @@ export class ManagedProcess extends EventEmitter {
       stderr: [...this.pendingStderr],
     };
 
-    this.emit("exit", code, signal, logs, this.stopRequested);
+    // Read before the exit event: a listener of it can set the flag (the circuit
+    // breaker, through preventRestart) for an exit no stop asked for
+    const stopRequested = this.stopRequested;
+    this.emit("exit", code, signal, logs, stopRequested);
+    if (stopRequested) {
+      this.emit("stopped");
+    }
 
     // Clear buffers
     this.resetBuffers();

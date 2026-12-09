@@ -1,5 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { WorkflowEngine } from "../../../src/core/workflow-engine.js";
+import { EventEmitter } from "events";
+import {
+  WorkflowEngine,
+  type WorkflowStatus,
+} from "../../../src/core/workflow-engine.js";
 import type { WorkflowItem } from "../../../src/config/types.js";
 import type { ProcessManager } from "../../../src/core/process-manager.js";
 import type { EventHandler } from "../../../src/core/event-handler.js";
@@ -9,7 +13,8 @@ import type { EventHandlerFn } from "../../../src/types/events.js";
 // --- Mocks ---
 
 function createMockProcessManager(): ProcessManager {
-  const mock = {
+  // A real emitter, so that a test can emit what the engine listens to
+  const mock = Object.assign(new EventEmitter(), {
     getStatus: vi.fn().mockReturnValue(undefined),
     isRunning: vi.fn().mockReturnValue(false),
     isAnyInstanceRunning: vi.fn().mockImplementation((name: string) => {
@@ -20,7 +25,7 @@ function createMockProcessManager(): ProcessManager {
     stopProcess: vi.fn().mockResolvedValue(undefined),
     stopAllInstances: vi.fn().mockResolvedValue(undefined),
     restartProcess: vi.fn().mockResolvedValue(undefined),
-  } as unknown as ProcessManager;
+  }) as unknown as ProcessManager;
   return mock;
 }
 
@@ -29,6 +34,7 @@ function createMockEventHandler(): EventHandler {
     on: vi.fn(),
     off: vi.fn(),
     emit: vi.fn(),
+    emittersOf: vi.fn().mockReturnValue([]),
   } as unknown as EventHandler;
 }
 
@@ -951,6 +957,93 @@ describe("WorkflowEngine", () => {
       expect(eventHandler.emit).toHaveBeenCalledWith(
         "wf-timeout:failed",
         expect.objectContaining({ name: "wf-timeout:failed" }),
+      );
+    });
+  });
+
+  describe("An await whose emitter is stopped", () => {
+    // The engine judges a stop once the stop is over, in a later turn
+    const settle = () => new Promise((r) => setImmediate(r));
+    const runOf = (name: string) =>
+      (engine.getStatus(name) as WorkflowStatus).active;
+
+    beforeEach(() => {
+      vi.mocked(eventHandler.emittersOf).mockImplementation((event: string) =>
+        event === "backend:ready" ? ["backend"] : [],
+      );
+    });
+
+    it("fails the step when the only process that emits the event is stopped", async () => {
+      engine.loadWorkflows([
+        createWorkflow({
+          name: "stopped-wf",
+          steps: [{ action: "await", event: "backend:ready" }],
+        }),
+      ]);
+      const run = engine.triggerWorkflow("stopped-wf");
+      await settle();
+
+      (processManager as unknown as EventEmitter).emit("stopped", "backend");
+      await run;
+
+      expect(runOf("stopped-wf")).toMatchObject({
+        status: "failed",
+        error: expect.stringContaining(
+          '"backend" was stopped before it emitted "backend:ready"',
+        ),
+      });
+    });
+
+    it.each([
+      ["runs again (a restart)", "isAnyInstanceRunning"],
+      ["waits to restart", "isAnyInstanceRestartPending"],
+    ] as const)("keeps waiting when the process %s", async (_case, method) => {
+      vi.mocked(processManager[method]).mockReturnValue(true);
+      let deliver: EventHandlerFn | undefined;
+      vi.mocked(eventHandler.on).mockImplementation(
+        (event: string, handler: EventHandlerFn) => {
+          if (event === "backend:ready") deliver = handler;
+        },
+      );
+      engine.loadWorkflows([
+        createWorkflow({
+          name: "restarted-wf",
+          steps: [{ action: "await", event: "backend:ready" }],
+        }),
+      ]);
+      const run = engine.triggerWorkflow("restarted-wf");
+      await settle();
+
+      (processManager as unknown as EventEmitter).emit("stopped", "backend");
+      await settle();
+      await settle();
+      expect(runOf("restarted-wf")?.status).toBe("running");
+
+      deliver!({
+        name: "backend:ready",
+        processName: "backend",
+        type: "custom",
+        timestamp: Date.now(),
+      });
+      await run;
+      expect(runOf("restarted-wf")?.status).toBe("completed");
+    });
+
+    it("ignores the stop of a process that does not emit the event", async () => {
+      engine.loadWorkflows([
+        createWorkflow({
+          name: "other-stopped-wf",
+          steps: [{ action: "await", event: "backend:ready", timeout_ms: 200 }],
+        }),
+      ]);
+      const run = engine.triggerWorkflow("other-stopped-wf");
+      await settle();
+
+      (processManager as unknown as EventEmitter).emit("stopped", "frontend");
+      await run;
+
+      expect(runOf("other-stopped-wf")?.error).toContain(
+        'Timeout waiting for event "backend:ready"',
       );
     });
   });

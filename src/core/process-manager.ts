@@ -42,6 +42,8 @@ export interface ProcessManagerEvents {
     logs: ExitLogs,
     stopRequested: boolean,
   ) => void;
+  /** A stop ended the process or cancelled its pending restart (see ManagedProcess). */
+  stopped: (name: string) => void;
   start: (name: string, pid: number) => void;
   restart: (name: string, attempt: number) => void;
   error: (name: string, error: Error) => void;
@@ -507,6 +509,10 @@ export class ProcessManager extends EventEmitter {
         this.emit("exit", name, code, signal, logs, stopRequested);
       },
     );
+
+    process.on("stopped", () => {
+      this.emit("stopped", name);
+    });
 
     process.on("start", (pid: number) => {
       this.emit("start", name, pid);

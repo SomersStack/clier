@@ -13,7 +13,7 @@ import type {
 } from "../config/types.js";
 import type { ClierEvent, EventHandlerFn } from "../types/events.js";
 import type { ProcessManager } from "./process-manager.js";
-import type { EventHandler } from "./event-handler.js";
+import { EventHandler } from "./event-handler.js";
 import type { Orchestrator } from "./orchestrator.js";
 import { createContextLogger } from "../utils/logger.js";
 
@@ -74,11 +74,20 @@ export class WorkflowEngine {
   private lastCompletedRuns = new Map<string, WorkflowRunStatus>();
   private receivedEvents = new Map<string, Set<string>>();
 
+  /** The awaits in progress, each told the name of every process a stop ends */
+  private stopWatchers = new Set<(processName: string) => void>();
+
   constructor(
     private processManager: ProcessManager,
     private eventHandler: EventHandler,
     private orchestrator: Orchestrator,
-  ) {}
+  ) {
+    this.processManager.on("stopped", (name: string) => {
+      for (const watcher of [...this.stopWatchers]) {
+        watcher(name);
+      }
+    });
+  }
 
   /**
    * Load workflow definitions from config
@@ -448,9 +457,15 @@ export class WorkflowEngine {
     return new Promise<void>((resolve, reject) => {
       const timeout = timeoutMs ?? 0;
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let settled = false;
+      // The processes that emit the event. Once stops have ended all of them, it
+      // cannot come, and the step fails rather than wait for a timeout.
+      const emitters = this.eventHandler.emittersOf(eventName);
 
       const cleanup = () => {
+        settled = true;
         this.eventHandler.off(eventName, handler);
+        this.stopWatchers.delete(onStopped);
         if (timer) clearTimeout(timer);
         signal.removeEventListener("abort", onAbort);
       };
@@ -465,6 +480,34 @@ export class WorkflowEngine {
         reject(new Error("Workflow cancelled"));
       };
 
+      const onStopped = (processName: string) => {
+        const stopped = EventHandler.baseName(processName);
+        if (!emitters.includes(stopped)) {
+          return;
+        }
+        // Judge once this stop is over: a restart starts the process again
+        // straight after it, and keeps the step waiting
+        setImmediate(() => {
+          if (settled) {
+            return;
+          }
+          const canStillEmit = emitters.some(
+            (name) =>
+              this.processManager.isAnyInstanceRunning(name) ||
+              this.processManager.isAnyInstanceRestartPending(name),
+          );
+          if (canStillEmit) {
+            return;
+          }
+          cleanup();
+          reject(
+            new Error(
+              `"${stopped}" was stopped before it emitted "${eventName}"`,
+            ),
+          );
+        });
+      };
+
       if (signal.aborted) {
         reject(new Error("Workflow cancelled"));
         return;
@@ -472,6 +515,9 @@ export class WorkflowEngine {
 
       signal.addEventListener("abort", onAbort);
       this.eventHandler.on(eventName, handler);
+      if (emitters.length > 0) {
+        this.stopWatchers.add(onStopped);
+      }
 
       if (timeout > 0) {
         timer = setTimeout(() => {
