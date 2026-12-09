@@ -115,39 +115,35 @@ describe("resolveServiceShell", () => {
 });
 
 describe("isMsysShell", () => {
-  /** A probe runner that gets this answer from the shell. */
-  const answers = (stdout: string) => () => stdout;
-  /** A probe runner whose shell exits with this status, or (null) never ran. */
-  const fails = (status: number | null) => () => {
-    throw Object.assign(new Error(`probe failed: ${status}`), { status });
-  };
+  /** A probe runner whose shell exits with this status. */
+  const exits = (status: number) => () => ({ status });
+  /** A probe runner whose shell could not be started, or did not finish in time. */
+  const cannotRun = (reason: string) => () => ({
+    status: null,
+    error: new Error(reason),
+  });
+  /** The status the probe exits with under an MSYS or Cygwin shell. */
+  const YES = 73;
   const SCOOP_SHIM = "C:\\Users\\dev\\scoop\\shims\\bash.exe";
 
-  it("asks the shell, and believes a Windows PID from /proc", () => {
-    const msys = answers("winpid:4242\n");
-    expect(isMsysShell(`${GIT}\\bin\\bash.exe`, msys)).toBe(true);
-    expect(isMsysShell(`${GIT}\\usr\\bin\\dash.exe`, msys)).toBe(true);
-    expect(isMsysShell("C:/msys64/usr/bin/bash", msys)).toBe(true);
+  it("asks the shell, and believes the status only MSYS's /proc can give", () => {
+    expect(isMsysShell(`${GIT}\\bin\\bash.exe`, exits(YES))).toBe(true);
+    expect(isMsysShell(`${GIT}\\usr\\bin\\dash.exe`, exits(YES))).toBe(true);
+    expect(isMsysShell("C:/msys64/usr/bin/bash", exits(YES))).toBe(true);
     // Scoop's shim has no Git files beside it, but runs Git's bash
-    expect(isMsysShell(SCOOP_SHIM, msys)).toBe(true);
+    expect(isMsysShell(SCOOP_SHIM, exits(YES))).toBe(true);
   });
 
-  it("reads only the winpid line of what the shell prints", () => {
-    expect(
-      isMsysShell(SCOOP_SHIM, answers("from BASH_ENV\r\nwinpid:7\r\n")),
-    ).toBe(true);
-    expect(isMsysShell(SCOOP_SHIM, answers("4242\n"))).toBe(false);
-    expect(isMsysShell(SCOOP_SHIM, answers("winpid:\n"))).toBe(false);
-  });
-
-  it("says no for a shell that answers without a Windows PID, as WSL's does, or fails", () => {
-    expect(isMsysShell(`${SYSTEM32}\\bash.exe`, answers(""))).toBe(false);
-    expect(isMsysShell(SCOOP_SHIM, fails(2))).toBe(false);
-    expect(isMsysShell(SCOOP_SHIM, fails(127))).toBe(false);
+  it("says no for a shell that exits otherwise, as WSL's does with 0", () => {
+    expect(isMsysShell(`${SYSTEM32}\\bash.exe`, exits(0))).toBe(false);
+    expect(isMsysShell(SCOOP_SHIM, exits(1))).toBe(false);
+    expect(isMsysShell(SCOOP_SHIM, exits(127))).toBe(false);
   });
 
   it("throws when the shell could not be asked, so that it can be asked again", () => {
-    expect(() => isMsysShell(SCOOP_SHIM, fails(null))).toThrow("probe failed");
+    expect(() =>
+      isMsysShell(SCOOP_SHIM, cannotRun("spawnSync bash ETIMEDOUT")),
+    ).toThrow("ETIMEDOUT");
     expect(() => isMsysShell("C:\\no\\such\\dir\\bash.exe")).toThrow();
   });
 
@@ -155,7 +151,7 @@ describe("isMsysShell", () => {
     let asked = 0;
     const counted = () => {
       asked++;
-      return "winpid:4242\n";
+      return { status: YES };
     };
     expect(isMsysShell("bash", counted)).toBe(false);
     expect(isMsysShell(true, counted)).toBe(false);
@@ -186,8 +182,32 @@ describe("isMsysShell", () => {
         },
       );
 
-      it("says no for a program that runs the probe and prints no Windows PID", () => {
-        // cmd.exe ignores -c and exits 0, much as WSL's bash prints nothing
+      it.runIf(gitBash !== undefined)(
+        "ignores BASH_ENV, which could hold the answer up, slow it or end the shell first",
+        () => {
+          const bashEnv = path.join(dir, "bash_env.sh");
+          const saved = process.env.BASH_ENV;
+          try {
+            for (const startup of ["sleep 12 &", "sleep 12", "exit 0"]) {
+              fs.writeFileSync(bashEnv, `${startup}\n`);
+              process.env.BASH_ENV = bashEnv.replace(/\\/g, "/");
+              const asked = Date.now();
+              expect(isMsysShell(gitBash!), startup).toBe(true);
+              expect(Date.now() - asked, startup).toBeLessThan(3000);
+            }
+          } finally {
+            if (saved === undefined) {
+              delete process.env.BASH_ENV;
+            } else {
+              process.env.BASH_ENV = saved;
+            }
+          }
+        },
+        30000,
+      );
+
+      it("says no for a program that runs the probe and exits 0", () => {
+        // cmd.exe ignores -c and exits 0, as WSL's bash does with no /proc/self/winpid
         const sh = path.join(dir, "sh.exe");
         fs.copyFileSync(
           path.join(

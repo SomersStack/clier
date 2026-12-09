@@ -658,6 +658,7 @@ describe("ProcessManager", () => {
       const idle = `setInterval(() => {}, 1000) /* clier-test-${marker} */`;
       const starter = `require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(idle)}], { stdio: "ignore" }); ${idle}`;
       let dir: string;
+      const savedBashEnv = process.env.BASH_ENV;
 
       const script = (name: string, body: string): string => {
         const file = path.join(dir, name);
@@ -670,6 +671,11 @@ describe("ProcessManager", () => {
       });
 
       afterEach(() => {
+        if (savedBashEnv === undefined) {
+          delete process.env.BASH_ENV;
+        } else {
+          process.env.BASH_ENV = savedBashEnv;
+        }
         for (const pid of windowsProcessesMarked(marker)) {
           try {
             execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
@@ -720,9 +726,22 @@ describe("ProcessManager", () => {
           command: () =>
             `"${script("pipe.sh", `#!/usr/bin/env bash\nsleep 3600 0.${marker} | sleep 3600 0.${marker} &\nwait\n`)}"`,
         },
+        {
+          // The stop's scan runs without BASH_ENV: under it the scan's own bash
+          // would start a job that holds the scan's output open for its timeout.
+          id: "bash-env",
+          shape:
+            "a service whose BASH_ENV file starts a job that keeps its output open",
+          programs: 4,
+          bashEnv: `sleep 3600 0.${marker} &\n`,
+          command: () => `"${node}" -e '${idle}' & "${node}" -e '${starter}'`,
+        },
       ])(
         "should stop every process of $shape",
-        async ({ id, programs, command }) => {
+        async ({ id, programs, command, bashEnv }) => {
+          if (bashEnv !== undefined) {
+            process.env.BASH_ENV = script("bash_env.sh", bashEnv);
+          }
           const name = `test-stop-${id}`;
           const startPromise = new Promise<number>((resolve) => {
             manager.on("start", (started, pid) => {

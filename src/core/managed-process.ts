@@ -6,7 +6,7 @@
  * event bus could deliver exit events before stdout was fully received.
  */
 
-import { spawn, execFile, execFileSync, ChildProcess } from "child_process";
+import { spawn, spawnSync, execFile, ChildProcess } from "child_process";
 import { randomUUID } from "crypto";
 import { EventEmitter } from "events";
 import * as fs from "fs";
@@ -89,8 +89,22 @@ function serviceShell(): string | true {
 }
 
 /**
+ * The environment for clier's own scripts, the probe and the scan: the daemon's,
+ * without BASH_ENV, the file bash runs before any `-c` script. A BASH_ENV file can
+ * be slow, end the shell, print, or start a job that keeps the script's output open,
+ * and clier's scripts need nothing from it. Services still get it.
+ */
+function scriptEnv(): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) => name.toUpperCase() !== "BASH_ENV",
+    ),
+  );
+}
+
+/**
  * The Windows PIDs in a script's `winpid:<n>` lines. Every other line is ignored, so
- * nothing else a shell prints (from a `BASH_ENV` file, say) is taken for a PID.
+ * nothing else a shell prints (from zsh's .zshenv, say) is taken for a PID.
  */
 function winpidLines(stdout: string): number[] {
   const pids: number[] = [];
@@ -103,19 +117,30 @@ function winpidLines(stdout: string): number[] {
   return pids;
 }
 
-/**
- * Prints `winpid:<n>` under an MSYS or Cygwin shell, which keep each process's
- * Windows PID in /proc/<pid>/winpid, and nothing under any other shell. It uses only
- * shell builtins, so it works whatever PATH says.
- */
-const MSYS_PROBE_SCRIPT = `read -r w 2>/dev/null < /proc/self/winpid && echo "winpid:$w"; exit 0`;
+/** The exit status with which {@link MSYS_PROBE_SCRIPT} says yes. */
+const MSYS_PROBE_YES = 73;
 
-function runMsysProbe(shell: string): string {
-  return execFileSync(shell, ["-c", MSYS_PROBE_SCRIPT], {
+/**
+ * Exits with {@link MSYS_PROBE_YES} under an MSYS or Cygwin shell, which keep each
+ * process's Windows PID in /proc/<pid>/winpid, and with 0 under any other shell. It
+ * uses only shell builtins, so it works whatever PATH says. It answers with its exit
+ * status, not on stdout, so it runs without pipes: a job that a startup file starts,
+ * and that keeps a pipe open after the shell has exited, cannot hold the answer up.
+ */
+const MSYS_PROBE_SCRIPT = `read -r w 2>/dev/null < /proc/self/winpid && exit ${MSYS_PROBE_YES}; exit 0`;
+
+/** How a probe ended: its exit status, or the error if it could not run or finish. */
+interface ProbeResult {
+  status: number | null;
+  error?: Error;
+}
+
+function runMsysProbe(shell: string): ProbeResult {
+  return spawnSync(shell, ["-c", MSYS_PROBE_SCRIPT], {
+    env: scriptEnv(),
+    stdio: "ignore",
+    timeout: 5000,
     windowsHide: true,
-    timeout: 10000,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
   });
 }
 
@@ -130,14 +155,14 @@ function runMsysProbe(shell: string): string {
  * asked: a bare name such as `bash` could start a different program for each
  * service's working directory, and cmd.exe or PowerShell would not read the script.
  *
- * Throws when the shell could not be started or did not answer in time, so that
+ * Throws when the shell could not be started or did not answer within 5 s, so that
  * the question can be asked again.
  *
  * @internal Exported for tests.
  */
 export function isMsysShell(
   shell: string | true,
-  run: (shell: string) => string = runMsysProbe,
+  run: (shell: string) => ProbeResult = runMsysProbe,
 ): shell is string {
   if (
     typeof shell !== "string" ||
@@ -146,17 +171,11 @@ export function isMsysShell(
   ) {
     return false;
   }
-  let stdout: string;
-  try {
-    stdout = run(shell);
-  } catch (err) {
-    // It ran and failed, which no MSYS shell does with this script
-    if (typeof (err as { status?: unknown }).status === "number") {
-      return false;
-    }
-    throw err;
+  const { status, error } = run(shell);
+  if (error) {
+    throw error;
   }
-  return winpidLines(stdout).length > 0;
+  return status === MSYS_PROBE_YES;
 }
 
 let serviceShellIsMsysCache: boolean | undefined;
@@ -242,7 +261,7 @@ function findTaggedProcesses(shell: string, tag: string): Promise<number[]> {
     execFile(
       shell,
       ["-c", TAGGED_PROCESSES_SCRIPT, "clier-stop", tag],
-      { windowsHide: true, timeout: 10000, encoding: "utf8" },
+      { env: scriptEnv(), windowsHide: true, timeout: 10000, encoding: "utf8" },
       (error, stdout) => {
         if (error) {
           reject(error);
