@@ -615,31 +615,14 @@ describe("ProcessManager", () => {
         // Stop the process
         await manager.stopProcess("test-child-cleanup");
 
-        // Wait for cleanup
-        await new Promise((r) => setTimeout(r, 100));
-
-        // Verify that child processes are also killed
-        for (const childPid of childrenBefore) {
-          try {
-            process.kill(childPid, 0); // Check if process exists
-            // If we reach here, the process still exists - FAIL
-            expect.fail(
-              `Child process ${childPid} still running after parent stopped`,
-            );
-          } catch {
-            // Process doesn't exist - GOOD
-          }
+        // The shell and every child must be gone. An ended child can take a
+        // moment to be reaped, and until then it still answers signal 0.
+        let running = [shellPid, ...childrenBefore];
+        for (let i = 0; i < 10 && running.length > 0; i++) {
+          await new Promise((r) => setTimeout(r, 100));
+          running = running.filter(isRunning);
         }
-
-        // Verify shell process is also killed
-        try {
-          process.kill(shellPid, 0);
-          expect.fail(
-            `Shell process ${shellPid} still running after stop command`,
-          );
-        } catch {
-          // Process doesn't exist - GOOD
-        }
+        expect(running, "processes still running after the stop").toEqual([]);
       },
       10000,
     );
