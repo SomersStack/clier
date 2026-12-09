@@ -10,7 +10,12 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { DaemonServer } from "./server.js";
-import { probeSocket, daemonSocketPath } from "./utils.js";
+import {
+  probeSocket,
+  daemonSocketPath,
+  isNamedPipe,
+  socketExists,
+} from "./utils.js";
 import { Watcher } from "../watcher.js";
 import { createContextLogger } from "../utils/logger.js";
 
@@ -94,11 +99,13 @@ export class Daemon {
   private async cleanStaleFiles(): Promise<void> {
     const socketPath = this.getSocketPath();
 
-    if (!fs.existsSync(socketPath)) {
+    if (!socketExists(socketPath)) {
       return;
     }
 
-    const isAlive = await probeSocket(socketPath, 500);
+    // A named pipe that exists has a server, so it needs no probe.
+    const isAlive =
+      isNamedPipe(socketPath) || (await probeSocket(socketPath, 500));
 
     if (isAlive) {
       throw new Error(
@@ -397,6 +404,9 @@ export class Daemon {
    */
   private removeSocketFile(): void {
     const socketPath = this.getSocketPath();
+    if (isNamedPipe(socketPath)) {
+      return; // Not a file: it goes when the server closes it.
+    }
     try {
       if (fs.existsSync(socketPath)) {
         fs.unlinkSync(socketPath);

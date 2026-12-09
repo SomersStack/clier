@@ -485,11 +485,14 @@ describe("DaemonClient", () => {
     });
 
     it("should create and connect a client when socket exists", async () => {
-      // getDaemonClient connects to daemonSocketPath(projectRoot):
-      // projectRoot/.clier/daemon.sock, or a named pipe on Windows
+      // getDaemonClient builds path as: projectRoot/.clier/daemon.sock, or on
+      // Windows a named pipe (see daemonSocketPath)
       const clierDir = path.join(tmpDir, ".clier");
       fs.mkdirSync(clierDir, { recursive: true });
-      const expectedSocketPath = daemonSocketPath(tmpDir);
+      const expectedSocketPath =
+        process.platform === "win32"
+          ? daemonSocketPath(tmpDir)
+          : path.join(clierDir, "daemon.sock");
 
       const result = await createTestServer(expectedSocketPath);
       testServer = result.server;
@@ -506,7 +509,10 @@ describe("DaemonClient", () => {
     it("should accept options object with retries", async () => {
       const clierDir = path.join(tmpDir, ".clier");
       fs.mkdirSync(clierDir, { recursive: true });
-      const expectedSocketPath = daemonSocketPath(tmpDir);
+      const expectedSocketPath =
+        process.platform === "win32"
+          ? daemonSocketPath(tmpDir)
+          : path.join(clierDir, "daemon.sock");
 
       const result = await createTestServer(expectedSocketPath);
       testServer = result.server;

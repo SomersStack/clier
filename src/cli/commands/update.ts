@@ -6,7 +6,6 @@
 
 import { exec } from "child_process";
 import { promisify } from "util";
-import * as fs from "fs";
 import ora from "ora";
 import {
   printSuccess,
@@ -16,7 +15,7 @@ import {
 } from "../utils/formatter.js";
 import { checkForUpdates } from "../utils/version-checker.js";
 import { findProjectRoot } from "../../utils/project-root.js";
-import { daemonSocketPath } from "../../daemon/utils.js";
+import { daemonSocketPath, socketExists } from "../../daemon/utils.js";
 
 const execAsync = promisify(exec);
 
@@ -195,7 +194,7 @@ export async function updateCommand(options: {
       const projectRoot = findProjectRoot(process.cwd(), "daemon");
       if (projectRoot) {
         const socketPath = daemonSocketPath(projectRoot);
-        if (fs.existsSync(socketPath)) {
+        if (socketExists(socketPath)) {
           printWarning("A clier daemon is currently running.");
           printInfo(
             "Run 'clier restart' to update the daemon to the new version.",

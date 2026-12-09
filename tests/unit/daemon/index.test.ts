@@ -329,9 +329,14 @@ describe("Daemon", () => {
         detached: false,
       });
 
-      // .clier/daemon.sock, or a named pipe on Windows (see daemonSocketPath)
       const socketPath = (daemon as any).getSocketPath();
-      expect(socketPath).toBe(daemonSocketPath(tmpDir));
+      if (process.platform === "win32") {
+        // A named pipe per project (see daemonSocketPath), the one clients use
+        expect(socketPath).toMatch(/^\\\\\.\\pipe\\clier-[0-9a-f]{16}$/);
+        expect(socketPath).toBe(daemonSocketPath(tmpDir.toUpperCase() + "\\"));
+      } else {
+        expect(socketPath).toBe(path.join(tmpDir, ".clier", "daemon.sock"));
+      }
     });
   });
 

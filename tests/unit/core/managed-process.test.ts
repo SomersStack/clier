@@ -1,14 +1,15 @@
 /**
  * Unit tests for the shell ManagedProcess runs pipeline commands in
- * (resolveServiceShell, findGitBash).
+ * (resolveServiceShell, findGitBash, isPosixShell).
  *
- * Both take the platform, PATH and a file-exists check as arguments, so the
+ * They take the platform, PATH and a file-exists check as arguments, so the
  * Windows cases run on every OS.
  */
 
 import { describe, it, expect } from "vitest";
 import {
   findGitBash,
+  isPosixShell,
   resolveServiceShell,
 } from "../../../src/core/managed-process.js";
 
@@ -106,5 +107,16 @@ describe("resolveServiceShell", () => {
     expect(resolveServiceShell("win32", { PATH: SYSTEM32 }, onDisk())).toBe(
       true,
     );
+  });
+});
+
+describe("isPosixShell", () => {
+  it("tells a bash or sh from cmd.exe and other shells", () => {
+    expect(isPosixShell(`${GIT}\\bin\\bash.exe`)).toBe(true);
+    expect(isPosixShell(`${GIT}\\usr\\bin\\sh.exe`)).toBe(true);
+    expect(isPosixShell("C:/msys64/usr/bin/bash")).toBe(true);
+    expect(isPosixShell(true)).toBe(false);
+    expect(isPosixShell(`${SYSTEM32}\\cmd.exe`)).toBe(false);
+    expect(isPosixShell("pwsh.exe")).toBe(false);
   });
 });

@@ -6,7 +6,8 @@
  * event bus could deliver exit events before stdout was fully received.
  */
 
-import { spawn, spawnSync, ChildProcess } from "child_process";
+import { spawn, execFile, ChildProcess } from "child_process";
+import { randomUUID } from "crypto";
 import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as path from "path";
@@ -88,37 +89,167 @@ function serviceShell(): string | true {
 }
 
 /**
- * End a process and everything it started, on Windows.
+ * Whether `shell` is a POSIX shell such as Git's `bash.exe` or `sh.exe`, rather than
+ * cmd.exe or another shell that `CLIER_SHELL` names.
  *
- * Windows has no process groups, so `process.kill(-pid)` throws there, and the
- * fallback `child.kill()` ends only the shell: the program it started (`dotnet run`,
- * and the app that starts in turn) keeps running and keeps its ports. `taskkill /T`
- * ends every process still linked to the shell in the Windows process tree, and
- * `/F` is required because Windows cannot ask a console program to stop: it has no
- * SIGTERM.
- *
- * That tree holds every native program the command ran, and their children, since
- * Git's bash keeps a process of its own between itself and each native program it
- * starts. It does not hold an MSYS program (`sleep`, `tail -F`, `grep`) that bash
- * runs from a script (even through `exec`), in the background or in a pipeline: the
- * bash process that starts one exits once it has, which leaves the program without a
- * living Windows parent for the tree to reach it through. Such a program keeps
- * running after the stop until it exits on its own (docs/TROUBLESHOOTING.md, under
- * Windows).
+ * @internal Exported for tests.
  */
-function killTree(pid: number): void {
-  const result = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
-    windowsHide: true,
-    encoding: "utf8",
+export function isPosixShell(shell: string | true): shell is string {
+  return (
+    typeof shell === "string" &&
+    /^(?:ba|da|k|z)?sh(?:\.exe)?$/i.test(path.win32.basename(shell))
+  );
+}
+
+/**
+ * The environment variable that marks every process a service starts, on Windows.
+ *
+ * Each start gives it a new value, and every process the service starts inherits
+ * it, which is how a stop finds them all (see {@link killTree}).
+ */
+const SERVICE_TAG_VAR = "CLIER_SERVICE_TAG";
+
+/**
+ * The environment variable that carries a service's command to bash, on Windows.
+ *
+ * Node puts a `-c` command on the Windows command line, quoted by Microsoft's rules,
+ * and Git's bash parses that line again by Cygwin's, which differ: inside quotes
+ * `\\` becomes `\`, so `printf '%s' 'a\\b'` would print `a\b`. The environment
+ * reaches bash unchanged, so the command travels there instead, and bash runs it
+ * with `eval`, which parses it as `sh -c` does on macOS and Linux. The variable is
+ * unset before the command runs.
+ */
+const SERVICE_COMMAND_VAR = "CLIER_SERVICE_COMMAND";
+
+/**
+ * Prints the Windows PID of every MSYS process whose environment holds
+ * `CLIER_SERVICE_TAG=$1`. MSYS lists its processes under /proc, each with its
+ * environment as NUL-separated entries (hence `grep -z`; `-x` matches a whole entry)
+ * and its Windows PID in `winpid`.
+ */
+const TAGGED_PROCESSES_SCRIPT =
+  `for f in $(grep -lzsxF -e "${SERVICE_TAG_VAR}=$1" /proc/[0-9]*/environ); do ` +
+  `read -r w 2>/dev/null < "\${f%environ}winpid" && echo "$w"; done; exit 0`;
+
+/**
+ * The Windows PIDs of the processes that carry a service's tag. This runs under the
+ * service's own shell because each MSYS installation lists only its own processes.
+ */
+function findTaggedProcesses(shell: string, tag: string): Promise<number[]> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      shell,
+      ["-c", TAGGED_PROCESSES_SCRIPT, "clier-stop", tag],
+      { windowsHide: true, timeout: 10000, encoding: "utf8" },
+      (error, stdout) => {
+        if (error) {
+          reject(error);
+        } else {
+          resolve(
+            stdout
+              .split(/\s+/)
+              .filter((word) => /^\d+$/.test(word))
+              .map(Number),
+          );
+        }
+      },
+    );
   });
-  if (result.error) {
-    throw result.error;
+}
+
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
   }
-  if (result.status !== 0) {
+}
+
+/**
+ * End a service and every process it started, on Windows.
+ *
+ * Windows has no process groups, so `process.kill(-pid)` throws there, and
+ * `child.kill()` ends only the shell: the program it started (`dotnet run`, and the
+ * app that starts in turn) keeps running and keeps its ports. `taskkill /T` ends a
+ * process and its tree, and `/F` is required because Windows cannot ask a console
+ * program to stop: it has no SIGTERM.
+ *
+ * The shell's tree alone misses most of a service. When an MSYS process (bash, `env`,
+ * `sleep`) runs `exec`, as bash does to run a script and `env` does to run the bash
+ * of `#!/usr/bin/env bash`, MSYS starts a new Windows process and ends the old one,
+ * except for the top-level shell, which Node waits on. Below that shell the new
+ * process has no running Windows parent, so the tree reaches neither it nor anything
+ * it starts, `dotnet run` included. So every process a service starts carries the
+ * service's tag in its environment ({@link SERVICE_TAG_VAR}), and a stop also ends
+ * each process that MSYS's /proc shows holding that tag, with its tree. /proc lists
+ * MSYS processes, and a native program's children are reached through its tree.
+ *
+ * Still missed: a process started with its environment cleared (`env -i`), and the
+ * child of a native program that has exited.
+ */
+async function killTree(
+  pid: number,
+  shell: string | true,
+  tag: string | undefined,
+): Promise<void> {
+  const targets = new Set([pid]);
+  if (tag !== undefined && isPosixShell(shell)) {
+    try {
+      for (const found of await findTaggedProcesses(shell, tag)) {
+        targets.add(found);
+      }
+    } catch (err) {
+      logger.warn(
+        "Could not list a service's processes; ending its tree only",
+        {
+          pid,
+          error: err instanceof Error ? err.message : String(err),
+        },
+      );
+    }
+  }
+  const pids = [...targets];
+  const { code, output } = await new Promise<{ code: number; output: string }>(
+    (resolve, reject) => {
+      execFile(
+        "taskkill",
+        [...pids.flatMap((target) => ["/PID", String(target)]), "/T", "/F"],
+        { windowsHide: true, encoding: "utf8" },
+        (error, stdout, stderr) => {
+          const output = `${stderr}${stdout}`.trim();
+          if (!error) {
+            resolve({ code: 0, output });
+          } else if (typeof error.code === "number") {
+            resolve({ code: error.code, output });
+          } else {
+            reject(error);
+          }
+        },
+      );
+    },
+  );
+  if (code === 0) {
+    return;
+  }
+  // taskkill also fails when a process it was asked to end exits first, as a tree
+  // member can while taskkill works through the tree: only a process still running
+  // afterwards is a failure.
+  const deadline = Date.now() + 1000;
+  let running = pids.filter(isRunning);
+  while (running.length > 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    running = running.filter(isRunning);
+  }
+  if (running.length > 0) {
     throw new Error(
-      `taskkill /PID ${pid} /T /F exited ${result.status}: ${(result.stderr || result.stdout || "").trim()}`,
+      `taskkill exited ${code} and left ${running.join(", ")} running: ${output}`,
     );
   }
+  logger.debug("taskkill reported processes that had already exited", {
+    pid,
+    output,
+  });
 }
 
 /**
@@ -234,6 +365,8 @@ export class ManagedProcess extends EventEmitter {
   private stdoutClosed = false;
   private stderrClosed = false;
   private exitInfo?: { code: number | null; signal: string | null };
+  /** This run's {@link SERVICE_TAG_VAR} value, on Windows under a POSIX shell. */
+  private serviceTag?: string;
 
   constructor(config: ProcessConfig) {
     super();
@@ -335,10 +468,23 @@ export class ManagedProcess extends EventEmitter {
       // the entire process tree (shell + children) when stopping.
       // Set detached: false in tests to ensure child processes die with the test runner.
       const detached = this.config.detached !== false;
-      this.child = spawn(this.config.command, [], {
+      const shell = serviceShell();
+      const env: NodeJS.ProcessEnv = { ...process.env, ...this.config.env };
+      let command = this.config.command;
+      // On Windows the command reaches bash through the environment, not the command
+      // line (see SERVICE_COMMAND_VAR), and everything it starts carries this run's
+      // tag, which is how stop() finds it all (see killTree).
+      this.serviceTag = undefined;
+      if (isWindows && isPosixShell(shell)) {
+        this.serviceTag = randomUUID();
+        env[SERVICE_TAG_VAR] = this.serviceTag;
+        env[SERVICE_COMMAND_VAR] = command;
+        command = `eval "unset ${SERVICE_COMMAND_VAR}; $${SERVICE_COMMAND_VAR}"`;
+      }
+      this.child = spawn(command, [], {
         cwd: this.config.cwd || process.cwd(),
-        env: { ...process.env, ...this.config.env },
-        shell: serviceShell(),
+        env,
+        shell,
         stdio: [this.config.input?.enabled ? "pipe" : "ignore", "pipe", "pipe"],
         // Windows has no process groups (stop() ends the tree with taskkill), and
         // there `detached` means DETACHED_PROCESS: the shell would get no console,
@@ -444,7 +590,15 @@ export class ManagedProcess extends EventEmitter {
           // Kill process (or entire process group if detached) with SIGKILL
           try {
             if (isWindows) {
-              killTree(this.child.pid);
+              killTree(this.child.pid, serviceShell(), this.serviceTag).catch(
+                (err) => {
+                  logger.error("Failed to force kill process", {
+                    name: this.config.name,
+                    pid,
+                    error: err instanceof Error ? err.message : String(err),
+                  });
+                },
+              );
             } else if (detached) {
               process.kill(-this.child.pid, "SIGKILL");
             } else {
@@ -502,16 +656,15 @@ export class ManagedProcess extends EventEmitter {
       if (this.child!.pid && isWindows) {
         // No signals or process groups on Windows: end the shell and everything it
         // started (see killTree). This is immediate; there is no graceful phase.
-        try {
-          killTree(this.child!.pid);
-        } catch (err) {
+        const child = this.child!;
+        killTree(child.pid!, serviceShell(), this.serviceTag).catch((err) => {
           logger.warn("Failed to kill process tree, trying single process", {
             name: this.config.name,
-            pid: this.child!.pid,
+            pid: child.pid,
             error: err instanceof Error ? err.message : String(err),
           });
-          this.child!.kill(signal);
-        }
+          child.kill(signal);
+        });
       } else if (this.child!.pid) {
         const detached = this.config.detached !== false;
         if (detached) {

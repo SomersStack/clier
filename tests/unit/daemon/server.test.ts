@@ -8,6 +8,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 import { DaemonServer } from "../../../src/daemon/server.js";
+import { socketExists } from "../../../src/daemon/utils.js";
 
 // Mock the logger
 vi.mock("../../../src/utils/logger.js", () => ({
@@ -31,7 +32,8 @@ vi.mock("../../../src/daemon/controller.js", () => ({
 }));
 
 // Mock probeSocket (default: socket is not alive / stale)
-vi.mock("../../../src/daemon/utils.js", () => ({
+vi.mock("../../../src/daemon/utils.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/daemon/utils.js")>()),
   probeSocket: vi.fn().mockResolvedValue(false),
 }));
 
@@ -152,7 +154,7 @@ describe("DaemonServer", () => {
   describe("start", () => {
     it("should listen on the specified socket path", async () => {
       await server.start(socketPath);
-      expect(fs.existsSync(socketPath)).toBe(true);
+      expect(socketExists(socketPath)).toBe(true);
     });
 
     // A Windows named pipe has no file mode; its access comes from its default
@@ -206,8 +208,11 @@ describe("DaemonServer", () => {
         fs.writeFileSync(socketPath, "active");
       }
 
-      const { probeSocket } = await import("../../../src/daemon/utils.js");
-      vi.mocked(probeSocket).mockResolvedValueOnce(true);
+      // On Windows a pipe that exists has a server, so start() does not probe it.
+      if (process.platform !== "win32") {
+        const { probeSocket } = await import("../../../src/daemon/utils.js");
+        vi.mocked(probeSocket).mockResolvedValueOnce(true);
+      }
 
       try {
         await expect(server.start(socketPath)).rejects.toThrow(

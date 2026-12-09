@@ -4,9 +4,12 @@
  * Shared utilities for daemon socket management.
  */
 
+import * as fs from "fs";
 import * as net from "net";
 import * as path from "path";
 import { createHash } from "crypto";
+
+const PIPE_NAMESPACE = "\\\\.\\pipe\\";
 
 /**
  * The address of a project's daemon IPC socket.
@@ -14,9 +17,12 @@ import { createHash } from "crypto";
  * On macOS and Linux this is the Unix domain socket `<projectRoot>/.clier/daemon.sock`.
  * On Windows, `net.Server.listen()` binds only named pipes, and a filesystem path fails
  * with EACCES, so each project gets its own pipe instead, named from a hash of its root.
- * The daemon and every client derive the same name. The root is resolved and
- * lower-cased first because Windows paths are case-insensitive: `C:\Dev\app` and
- * `c:\dev\app\` are the same project and must reach the same daemon.
+ * The daemon and every client derive the same name, so the root is first reduced to
+ * one spelling: resolved, then (on Windows, when it exists) to the directory on disk
+ * through junctions, symlinks and 8.3 short names, then lower-cased, because Windows
+ * paths are case-insensitive. `C:\Dev\app`, `c:\dev\app\` and a junction to it are
+ * the same project and must reach the same daemon. On macOS and Linux the socket file
+ * is found through any of a directory's paths, so the root is used as given.
  *
  * @param projectRoot - The project root (the directory that holds `.clier/`)
  * @param platform - The platform to compute the address for (default: this one)
@@ -27,11 +33,54 @@ export function daemonSocketPath(
   platform: NodeJS.Platform = process.platform,
 ): string {
   if (platform === "win32") {
-    const key = path.win32.resolve(projectRoot).toLowerCase();
+    const key = realWindowsPath(projectRoot).toLowerCase();
     const hash = createHash("sha256").update(key).digest("hex").slice(0, 16);
-    return `\\\\.\\pipe\\clier-${hash}`;
+    return `${PIPE_NAMESPACE}clier-${hash}`;
   }
   return path.join(projectRoot, ".clier", "daemon.sock");
+}
+
+function realWindowsPath(projectRoot: string): string {
+  const resolved = path.win32.resolve(projectRoot);
+  if (process.platform !== "win32") {
+    return resolved;
+  }
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+/**
+ * Whether a daemon socket address is a Windows named pipe. A pipe is not a file: it
+ * exists only while its server has it open, so it is never stale and never deleted.
+ */
+export function isNamedPipe(socketPath: string): boolean {
+  return process.platform === "win32" && socketPath.startsWith(PIPE_NAMESPACE);
+}
+
+/**
+ * Whether a daemon socket exists: the socket file on macOS and Linux, the named pipe
+ * on Windows.
+ *
+ * `fs.existsSync` must not be used on a pipe: it opens it, which takes one of the few
+ * connections the server keeps ready, and once those are taken (by two checks in a
+ * row, or while the daemon is busy) it returns false for a daemon that is running.
+ * Listing the pipe namespace opens nothing.
+ */
+export function socketExists(socketPath: string): boolean {
+  if (isNamedPipe(socketPath)) {
+    const name = socketPath.slice(PIPE_NAMESPACE.length).toLowerCase();
+    try {
+      return fs
+        .readdirSync(PIPE_NAMESPACE)
+        .some((entry) => entry.toLowerCase() === name);
+    } catch {
+      return fs.existsSync(socketPath);
+    }
+  }
+  return fs.existsSync(socketPath);
 }
 
 /**

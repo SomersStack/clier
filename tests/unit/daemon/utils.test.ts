@@ -1,5 +1,5 @@
 /**
- * Unit tests for daemon utilities (probeSocket, daemonSocketPath)
+ * Unit tests for daemon utilities (probeSocket, daemonSocketPath, socketExists)
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
@@ -7,7 +7,11 @@ import * as net from "net";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
-import { probeSocket, daemonSocketPath } from "../../../src/daemon/utils.js";
+import {
+  probeSocket,
+  daemonSocketPath,
+  socketExists,
+} from "../../../src/daemon/utils.js";
 
 describe("probeSocket", () => {
   let tmpDir: string;
@@ -113,28 +117,62 @@ describe("daemonSocketPath", () => {
     );
   });
 
-  // The client and the daemon decide whether a daemon may be running with
-  // fs.existsSync(socketPath). For a pipe that holds exactly while a server
-  // listens on it, and this pins that.
   it.runIf(process.platform === "win32")(
-    "is a pipe that exists exactly while a server listens on it (Windows)",
+    "gives a Windows project reached through a junction the same pipe",
+    () => {
+      const base = fs.mkdtempSync(path.join(os.tmpdir(), "clier-junction-"));
+      const real = path.join(base, "real");
+      const link = path.join(base, "link");
+      fs.mkdirSync(real);
+      fs.symlinkSync(real, link, "junction");
+      try {
+        expect(daemonSocketPath(link)).toBe(daemonSocketPath(real));
+      } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe("socketExists", () => {
+  it.skipIf(process.platform === "win32")(
+    "is whether the socket file exists on macOS and Linux",
+    () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "clier-sock-test-"));
+      const socketPath = path.join(root, "daemon.sock");
+      try {
+        expect(socketExists(socketPath)).toBe(false);
+        fs.writeFileSync(socketPath, "");
+        expect(socketExists(socketPath)).toBe(true);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  // fs.existsSync opens a pipe, taking one of the connections its server keeps
+  // ready: from the third check in a row it returned false for a live server.
+  it.runIf(process.platform === "win32")(
+    "finds a named pipe exactly while its server listens, without connecting to it",
     async () => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "clier-pipe-test-"));
       const pipe = daemonSocketPath(root);
+      let connections = 0;
       try {
-        expect(fs.existsSync(pipe)).toBe(false);
+        expect(socketExists(pipe)).toBe(false);
 
         const server = await new Promise<net.Server>((resolve, reject) => {
-          const s = net.createServer();
+          const s = net.createServer(() => connections++);
           s.listen(pipe, () => resolve(s));
           s.on("error", reject);
         });
-        expect(fs.existsSync(pipe)).toBe(true);
-        expect(await probeSocket(pipe)).toBe(true);
+        const checks = Array.from({ length: 8 }, () => socketExists(pipe));
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(checks).toEqual(Array(8).fill(true));
+        expect(connections).toBe(0);
 
         await new Promise<void>((resolve) => server.close(() => resolve()));
-        expect(fs.existsSync(pipe)).toBe(false);
-        expect(await probeSocket(pipe)).toBe(false);
+        expect(socketExists(pipe)).toBe(false);
       } finally {
         fs.rmSync(root, { recursive: true, force: true });
       }

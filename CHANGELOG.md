@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `clier stop <name>`, `clier restart <name>`, and `clier reload <name>` now target a specific service when given a name
 - `clier stop`, `clier restart`, and `clier reload` with no args continue to operate on the entire daemon
 - `clier restart` and `clier reload` now use `--config <path>` instead of positional argument for config path
-- **Windows support**: the daemon listens on a named pipe per project (`\\.\pipe\clier-<hash>`) in place of `.clier/daemon.sock`; service commands run under Git for Windows' bash, or the one `CLIER_SHELL` names; and stopping a service ends its whole process tree with `taskkill /T /F`. What differs from macOS and Linux is listed under Windows in [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md#windows)
+- **Windows support**: the daemon listens on a named pipe per project (`\\.\pipe\clier-<hash>`) in place of `.clier/daemon.sock`; service commands run under Git for Windows' bash, or the one `CLIER_SHELL` names; and stopping a service ends, with `taskkill /T /F`, every process it started, found through an environment variable they all inherit (`CLIER_SERVICE_TAG`). What differs from macOS and Linux is listed under Windows in [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md#windows)
 
 ### Changed
 - **Breaking**: Services now default to `restart: "on-failure"` instead of always restarting. Services that need restart on clean exit should set `restart: "always"`

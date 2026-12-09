@@ -6,10 +6,9 @@
  */
 
 import * as net from "net";
-import * as fs from "fs";
 import { createContextLogger } from "../utils/logger.js";
 import { findProjectRootForDaemon } from "../utils/project-root.js";
-import { daemonSocketPath } from "./utils.js";
+import { daemonSocketPath, socketExists } from "./utils.js";
 
 const logger = createContextLogger("DaemonClient");
 
@@ -286,7 +285,7 @@ export async function getDaemonClient(
   const socketPath = daemonSocketPath(root);
 
   // Check if socket exists
-  if (!fs.existsSync(socketPath)) {
+  if (!socketExists(socketPath)) {
     throw new Error(
       `Daemon not running. Socket not found at: ${socketPath}\n` +
         "  • Run 'clier start' to start the daemon",

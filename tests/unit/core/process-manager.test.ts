@@ -1,42 +1,42 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { execFileSync } from "child_process";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import {
   ProcessManager,
   ProcessConfig,
 } from "../../../src/core/process-manager.js";
 
 /**
- * Every process under `pid` in the Windows process tree, read from CIM: Windows
- * has no pgrep.
+ * The PIDs of the running node and sleep programs whose command line contains
+ * `marker`, read from CIM. Windows has no pgrep, and the Windows process tree is no
+ * guide: what is under test is that a stop reaches processes outside the shell's
+ * tree.
  */
-function windowsDescendants(pid: number): { pid: number; name: string }[] {
-  const rows = execFileSync(
+function windowsProcessesMarked(marker: string): number[] {
+  return execFileSync(
     "powershell.exe",
     [
       "-NoProfile",
       "-NonInteractive",
       "-Command",
-      'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name)" }',
+      `@(Get-CimInstance Win32_Process | Where-Object { @('node.exe', 'sleep.exe') -contains $_.Name -and $_.CommandLine -like '*${marker}*' }) | ForEach-Object { $_.ProcessId }`,
     ],
     { encoding: "utf-8", windowsHide: true },
-  );
-  const childrenOf = new Map<number, { pid: number; name: string }[]>();
-  for (const row of rows.split(/\r?\n/)) {
-    const [child, parent, ...name] = row.trim().split(" ");
-    if (child && parent) {
-      const siblings = childrenOf.get(Number(parent)) ?? [];
-      siblings.push({ pid: Number(child), name: name.join(" ") });
-      childrenOf.set(Number(parent), siblings);
-    }
+  )
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map(Number);
+}
+
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
   }
-  const found: { pid: number; name: string }[] = [];
-  const queue = [...(childrenOf.get(pid) ?? [])];
-  while (queue.length > 0) {
-    const next = queue.shift()!;
-    found.push(next);
-    queue.push(...(childrenOf.get(next.pid) ?? []));
-  }
-  return found;
 }
 
 describe("ProcessManager", () => {
@@ -575,10 +575,8 @@ describe("ProcessManager", () => {
   });
 
   describe("child process cleanup", () => {
-    // Not on Windows: there the sleeps are MSYS programs that Git's bash forks,
-    // which leaves them outside the shell's Windows process tree, so a stop does
-    // not reach them (see killTree in src/core/managed-process.ts). The Windows
-    // test below covers what a stop does reach there.
+    // Not on Windows, which has no pgrep: the Windows tests below cover these
+    // sleeps and more.
     it.skipIf(process.platform === "win32")(
       "should kill child processes spawned by shell commands",
       async () => {
@@ -646,56 +644,158 @@ describe("ProcessManager", () => {
       10000,
     );
 
-    it.runIf(process.platform === "win32")(
-      "should kill native programs started by shell commands, and their children",
-      async () => {
-        // Git's bash keeps a process of its own between itself and each native
-        // program it starts, so these stay in the shell's Windows process tree,
-        // and a stop must end all of them: two node programs, one of which starts
-        // a third, as `dotnet run` starts the app it builds.
-        const node = process.execPath.replace(/\\/g, "/");
-        const idle = "setTimeout(() => {}, 10000)";
-        const starter = `require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(idle)}], { stdio: "ignore" }); ${idle}`;
-        const config: ProcessConfig = {
-          name: "test-native-cleanup",
-          command: `"${node}" -e '${idle}' & "${node}" -e '${starter}'`,
-          type: "service",
-        };
+    // On Windows a stop must end every process a service started: native programs
+    // (node here, as `dotnet run` in practice) with the children they start, and the
+    // MSYS programs Git's bash runs (`sleep`, `tail`, `grep`), however the command
+    // reaches them. Below the top-level shell, MSYS leaves processes that a script,
+    // `#!/usr/bin/env bash` or a pipeline starts outside the shell's Windows
+    // process tree (see killTree in src/core/managed-process.ts).
+    describe.runIf(process.platform === "win32")("on Windows", () => {
+      const node = process.execPath.replace(/\\/g, "/");
+      const marker = `${Date.now() % 100000000}`.padStart(8, "1");
+      // Each program runs until it is ended and carries the marker in its command
+      // line; a sleep's marker is a fraction of a second added to its hour.
+      const idle = `setInterval(() => {}, 1000) /* clier-test-${marker} */`;
+      const starter = `require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(idle)}], { stdio: "ignore" }); ${idle}`;
+      let dir: string;
 
-        const startPromise = new Promise<number>((resolve) => {
-          manager.on("start", (name, pid) => {
-            if (name === "test-native-cleanup") {
-              resolve(pid);
-            }
-          });
-        });
+      const script = (name: string, body: string): string => {
+        const file = path.join(dir, name);
+        fs.writeFileSync(file, body);
+        return file.replace(/\\/g, "/");
+      };
 
-        await manager.startProcess(config);
-        const shellPid = await startPromise;
+      beforeEach(() => {
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), "clier-stop-test-"));
+      });
 
-        let programs: number[] = [];
-        for (let i = 0; i < 40 && programs.length < 3; i++) {
-          await new Promise((r) => setTimeout(r, 250));
-          programs = windowsDescendants(shellPid)
-            .filter((p) => p.name.toLowerCase() === "node.exe")
-            .map((p) => p.pid);
-        }
-        expect(programs).toHaveLength(3);
-
-        await manager.stopProcess("test-native-cleanup");
-        await new Promise((r) => setTimeout(r, 500));
-
-        const stillRunning = [shellPid, ...programs].filter((pid) => {
+      afterEach(() => {
+        for (const pid of windowsProcessesMarked(marker)) {
           try {
-            process.kill(pid, 0);
-            return true;
+            execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+              stdio: "ignore",
+              windowsHide: true,
+            });
           } catch {
-            return false;
+            // already gone
+          }
+        }
+        try {
+          fs.rmSync(dir, { recursive: true, force: true });
+        } catch {
+          // a shell left running by a failed test still has a script open
+        }
+      });
+
+      it.each([
+        {
+          id: "native",
+          shape: "a command that runs native programs, one starting another",
+          programs: 3,
+          command: () => `"${node}" -e '${idle}' & "${node}" -e '${starter}'`,
+        },
+        {
+          id: "env-bash",
+          shape: "a #!/usr/bin/env bash script that runs them",
+          programs: 3,
+          command: () =>
+            `"${script("svc.sh", `#!/usr/bin/env bash\n"${node}" -e '${idle}' &\n"${node}" -e '${starter}'\n`)}"`,
+        },
+        {
+          id: "nested",
+          shape: "a script that runs a script that execs one",
+          programs: 2,
+          command: () => {
+            const inner = script(
+              "inner.sh",
+              `#!/bin/bash\nexec "${node}" -e '${starter}'\n`,
+            );
+            return `"${script("outer.sh", `#!/bin/bash\n"${inner}"\n`)}"`;
+          },
+        },
+        {
+          id: "pipeline",
+          shape: "a script whose MSYS pipeline runs in the background",
+          programs: 2,
+          command: () =>
+            `"${script("pipe.sh", `#!/usr/bin/env bash\nsleep 3600 0.${marker} | sleep 3600 0.${marker} &\nwait\n`)}"`,
+        },
+      ])(
+        "should stop every process of $shape",
+        async ({ id, programs, command }) => {
+          const name = `test-stop-${id}`;
+          const startPromise = new Promise<number>((resolve) => {
+            manager.on("start", (started, pid) => {
+              if (started === name) {
+                resolve(pid);
+              }
+            });
+          });
+          await manager.startProcess({
+            name,
+            command: command(),
+            type: "service",
+          });
+          const shellPid = await startPromise;
+
+          let running: number[] = [];
+          for (let i = 0; i < 40 && running.length < programs; i++) {
+            await new Promise((r) => setTimeout(r, 250));
+            running = windowsProcessesMarked(marker);
+          }
+          expect(running).toHaveLength(programs);
+
+          // A stop that leaves a process holding the output falls back to the
+          // force-kill timer, 5 seconds on.
+          const stopStarted = Date.now();
+          await manager.stopProcess(name);
+          expect(Date.now() - stopStarted).toBeLessThan(4000);
+          await new Promise((r) => setTimeout(r, 500));
+
+          expect(windowsProcessesMarked(marker)).toEqual([]);
+          expect(isRunning(shellPid)).toBe(false);
+        },
+        30000,
+      );
+    });
+  });
+
+  // On Windows the command reaches Git's bash through the environment, because a
+  // command line is parsed again there by Cygwin's rules (see SERVICE_COMMAND_VAR
+  // in src/core/managed-process.ts). This pins that it is parsed as /bin/sh parses
+  // it on macOS and Linux, where the same expectations hold.
+  it("should pass the command to the shell exactly as written", async () => {
+    const command = [
+      `printf '[%s]\\n' 'a\\\\b' "c\\\\d" 'say "hi"' "it's" '{a,b}' '*' @x`,
+      `printf '%s\\n' 's/\\\\/\\//g' | sed 's/\\\\/\\//g'`,
+      `cat <<'EOF'`,
+      `$HOME \\n "q"`,
+      `EOF`,
+    ].join("\n");
+    const exitPromise = new Promise<{ code: number | null; stdout: string[] }>(
+      (resolve) => {
+        manager.on("exit", (name, code, signal, logs) => {
+          if (name === "test-quoting") {
+            resolve({ code, stdout: logs.stdout });
           }
         });
-        expect(stillRunning).toEqual([]);
       },
-      30000,
     );
+
+    await manager.startProcess({ name: "test-quoting", command, type: "task" });
+
+    const { code, stdout } = await exitPromise;
+    expect(stdout).toEqual([
+      "[a\\\\b]",
+      "[c\\d]",
+      '[say "hi"]',
+      "[it's]",
+      "[{a,b}]",
+      "[*]",
+      "[@x]",
+      "s///////g",
+      '$HOME \\n "q"',
+    ]);
+    expect(code).toBe(0);
   });
 });
