@@ -73,7 +73,8 @@ The `events.on_stdout` array defines regex patterns that match against each line
 
 Key details:
 - Patterns are JavaScript regex strings (passed to `new RegExp()`)
-- Each stdout line is tested against **all** patterns — every match fires, not just the first
+- Each stdout line is tested against **all** of its process's patterns — every match fires, not just the first
+- A line is never tested against another process's patterns, so two processes can use the same pattern, and each one's line fires only its own event
 - The event `type` for pattern-matched events is `"custom"`
 
 ### Built-in Event Controls

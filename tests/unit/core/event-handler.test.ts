@@ -107,6 +107,37 @@ describe("EventHandler", () => {
       expect(emittedEvents[0].type).toBe("custom");
     });
 
+    it("should not emit another process's pattern event", () => {
+      // Two services that print the same line when ready: each one's line must
+      // fire only its own event
+      for (const name of ["api", "web"]) {
+        handler.registerPipelineItem(
+          createPipelineItem({
+            name,
+            type: "service",
+            events: {
+              on_stdout: [{ pattern: "Now listening", emit: `${name}:ready` }],
+              on_stderr: true,
+              on_crash: true,
+            },
+          }),
+        );
+      }
+      const emitted: string[] = [];
+      handler.on("api:ready", (event) => emitted.push(event.name));
+      handler.on("web:ready", (event) => emitted.push(event.name));
+
+      handler.handleEvent({
+        name: "api",
+        processName: "api",
+        type: "stdout",
+        data: "Now listening on: https://localhost:7057",
+        timestamp: Date.now(),
+      });
+
+      expect(emitted).toEqual(["api:ready"]);
+    });
+
     it("should emit ALL matching events when multiple patterns match", () => {
       const item = createPipelineItem({
         name: "backend",

@@ -53,13 +53,15 @@ export class PatternMatcher {
   }
 
   /**
-   * Match text against all registered patterns
+   * Match text against the registered patterns: those of the process named, or
+   * every process's when no name is given
    *
    * Returns an array of event names for ALL patterns that match.
    * Each event name is included only once even if the pattern matches
    * multiple times in the text.
    *
    * @param text - Text to match against patterns
+   * @param name - The process that printed the text: only its patterns are tested
    * @returns Array of event names to emit
    *
    * @example
@@ -68,16 +70,19 @@ export class PatternMatcher {
    * // Returns: ['backend:ready'] if pattern matches
    * ```
    */
-  match(text: string): string[] {
+  match(text: string, name?: string): string[] {
     if (!text) {
       return [];
     }
 
     const matchedEvents = new Set<string>();
 
-    for (const { pattern, emit } of this.patterns) {
-      if (pattern.test(text)) {
-        matchedEvents.add(emit);
+    for (const entry of this.patterns) {
+      if (name !== undefined && entry.name !== name) {
+        continue;
+      }
+      if (entry.pattern.test(text)) {
+        matchedEvents.add(entry.emit);
       }
     }
 

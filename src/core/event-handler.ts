@@ -261,7 +261,8 @@ export class EventHandler {
    */
   private handleStdout(event: ClierEvent, item: PipelineItem): void {
     const data = event.data as string;
-    const matchedEvents = this.patternMatcher.match(data);
+    // Only this process's own patterns: another's event is not this one's to emit
+    const matchedEvents = this.patternMatcher.match(data, item.name);
 
     // Emit ALL matching events
     for (const eventName of matchedEvents) {

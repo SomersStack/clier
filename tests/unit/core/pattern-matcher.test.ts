@@ -120,6 +120,20 @@ describe("PatternMatcher", () => {
     });
   });
 
+  describe("match with a process name", () => {
+    it("should test only that process's patterns", () => {
+      matcher.addPattern("api", /Now listening/, "api:ready");
+      matcher.addPattern("web", /Now listening/, "web:ready");
+
+      expect(
+        matcher.match("Now listening on: https://localhost", "api"),
+      ).toEqual(["api:ready"]);
+      expect(
+        matcher.match("Now listening on: https://localhost", "db"),
+      ).toEqual([]);
+    });
+  });
+
   describe("removePatterns", () => {
     it("should remove all patterns for a given name", () => {
       matcher.addPattern("test", /ready/, "app:ready");

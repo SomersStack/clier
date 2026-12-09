@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A service that had crashed and was waiting to be restarted came back after it was stopped: `clier service stop`, a workflow's `stop` step, `clier service remove`, `clier stop` and a config reload all left the restart timer running, since the service was not running when they reached it. The last three then started it again with nothing tracking it. A stop now cancels a pending restart
 - A service whose `restart` is `"never"`, in the config or by `clier service add --restart never`, was still restarted when it failed: `"never"` became no restart policy, and a service with none restarts on failure. It now has one that turns restarting off
 - A workflow step waiting for an event a stopped process would have emitted waited for its timeout, 10 minutes by default. Since a stop no longer emits `<name>:crashed`, that included a wait for the crash, which the stop had ended. Such a step now fails as soon as every process that emits the event has been stopped; a restart keeps it waiting
+- A line of output fired every process's `on_stdout` events whose pattern it matched, not only those of the process that printed it. Two services that print the same line, such as two ASP.NET apps printing "Now listening on:", each fired both ready events when either came up. A line is now tested against its own process's patterns only
 
 ## [0.1.0] - 2024-01-21
 
