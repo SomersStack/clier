@@ -38,13 +38,16 @@
     "dist",
     "docs/AGENTS.md",
     "docs/AGENTS-PIPELINE.md",
+    "docs/workflows.md",
     "templates/agent-quick-start.md",
+    "templates/stages",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
+    "prebuild": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true, maxRetries: 10 })\"",
     "build": "tsc",
-    "postbuild": "chmod +x dist/bin/clier.js",
+    "postbuild": "node -e \"const fs = require('fs'), f = 'dist/bin/clier.js'; fs.chmodSync(f, fs.statSync(f).mode | 0o111)\"",
     "dev": "tsx watch src/index.ts",
     "test": "vitest",
     "test:ui": "vitest --ui",

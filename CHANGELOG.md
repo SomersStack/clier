@@ -48,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated `clier reload` description to clarify it keeps same daemon PID but restarts all processes
 - The daemon failed to start when Clier was installed under a path containing a space or another character that URLs escape: it located its entry script through `URL.pathname`, which keeps escapes such as `%20`
 - A process that Clier was asked to stop (by `clier service stop`, a restart, or a workflow's `stop` step) was taken for a crash: its exit logged "crashed with exit code NaN" (1 on Windows), emitted `<name>:crashed`, which starts the processes and workflows that trigger on it, and counted toward the circuit breaker when it exited with a code, as every stopped process does on Windows. Such an exit now logs that the process stopped, and does neither
+- The package left out files the CLI reads: `docs/workflows.md`, which `clier docs workflows` and `clier docs all` print, and the stage templates and their scripts (`templates/stages/`), which `clier template` reads. It also shipped modules whose sources had been removed (1.5.0 held `dist/installer/`, `dist/cli/commands/trigger.js` and `dist/cli/utils/pm2-config.js`), since a build only added to `dist`. Each build now starts by removing `dist`, and the build's scripts run under `cmd.exe` on Windows, which has no `chmod`
 
 ## [0.1.0] - 2024-01-21
 
