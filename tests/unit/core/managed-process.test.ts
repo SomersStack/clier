@@ -1,6 +1,6 @@
 /**
  * Unit tests for the shell ManagedProcess runs pipeline commands in
- * (resolveServiceShell, findGitBash, isPosixShell).
+ * (resolveServiceShell, findGitBash, isMsysShell).
  *
  * They take the platform, PATH and a file-exists check as arguments, so the
  * Windows cases run on every OS.
@@ -9,7 +9,7 @@
 import { describe, it, expect } from "vitest";
 import {
   findGitBash,
-  isPosixShell,
+  isMsysShell,
   resolveServiceShell,
 } from "../../../src/core/managed-process.js";
 
@@ -110,13 +110,37 @@ describe("resolveServiceShell", () => {
   });
 });
 
-describe("isPosixShell", () => {
-  it("tells a bash or sh from cmd.exe and other shells", () => {
-    expect(isPosixShell(`${GIT}\\bin\\bash.exe`)).toBe(true);
-    expect(isPosixShell(`${GIT}\\usr\\bin\\sh.exe`)).toBe(true);
-    expect(isPosixShell("C:/msys64/usr/bin/bash")).toBe(true);
-    expect(isPosixShell(true)).toBe(false);
-    expect(isPosixShell(`${SYSTEM32}\\cmd.exe`)).toBe(false);
-    expect(isPosixShell("pwsh.exe")).toBe(false);
+describe("isMsysShell", () => {
+  const gitRuntime = `${GIT}\\usr\\bin\\msys-2.0.dll`;
+
+  it("knows Git's bash and sh by the MSYS runtime, the launcher's in ..\\usr\\bin", () => {
+    const disk = onDisk(gitRuntime);
+    expect(isMsysShell(`${GIT}\\bin\\bash.exe`, disk)).toBe(true);
+    expect(isMsysShell(`${GIT}\\usr\\bin\\bash.exe`, disk)).toBe(true);
+    expect(isMsysShell(`${GIT}\\usr\\bin\\sh.exe`, disk)).toBe(true);
+  });
+
+  it("knows MSYS2's and Cygwin's bash", () => {
+    expect(
+      isMsysShell(
+        "C:/msys64/usr/bin/bash",
+        onDisk("C:\\msys64\\usr\\bin\\msys-2.0.dll"),
+      ),
+    ).toBe(true);
+    expect(
+      isMsysShell(
+        "C:\\cygwin64\\bin\\bash.exe",
+        onDisk("C:\\cygwin64\\bin\\cygwin1.dll"),
+      ),
+    ).toBe(true);
+  });
+
+  it("rejects WSL's bash, a bare name, cmd.exe and other shells", () => {
+    const disk = onDisk(gitRuntime);
+    expect(isMsysShell(`${SYSTEM32}\\bash.exe`, disk)).toBe(false);
+    expect(isMsysShell("bash", disk)).toBe(false);
+    expect(isMsysShell(true, disk)).toBe(false);
+    expect(isMsysShell(`${SYSTEM32}\\cmd.exe`, disk)).toBe(false);
+    expect(isMsysShell(`${GIT}\\usr\\bin\\pwsh.exe`, disk)).toBe(false);
   });
 });

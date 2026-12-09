@@ -89,16 +89,41 @@ function serviceShell(): string | true {
 }
 
 /**
- * Whether `shell` is a POSIX shell such as Git's `bash.exe` or `sh.exe`, rather than
- * cmd.exe or another shell that `CLIER_SHELL` names.
+ * Whether `shell` is a POSIX shell of MSYS or Cygwin, such as Git's bash: one that
+ * reads its command line by Cygwin's rules and lists its processes under /proc. The
+ * runtime DLL beside it tells; for Git's `bin\bash.exe`, a launcher, the DLL is in
+ * `..\usr\bin`. WSL's bash.exe has none, and a bare name such as `bash` is not
+ * trusted, since Windows looks for it in System32, where WSL's is, before PATH.
  *
  * @internal Exported for tests.
  */
-export function isPosixShell(shell: string | true): shell is string {
-  return (
-    typeof shell === "string" &&
-    /^(?:ba|da|k|z)?sh(?:\.exe)?$/i.test(path.win32.basename(shell))
+export function isMsysShell(
+  shell: string | true,
+  exists: (file: string) => boolean = fs.existsSync,
+): shell is string {
+  if (
+    typeof shell !== "string" ||
+    !path.win32.isAbsolute(shell) ||
+    !/^(?:ba|da|k|z)?sh(?:\.exe)?$/i.test(path.win32.basename(shell))
+  ) {
+    return false;
+  }
+  const dir = path.win32.dirname(shell);
+  return [dir, path.win32.resolve(dir, "..", "usr", "bin")].some((runtimeDir) =>
+    ["msys-2.0.dll", "cygwin1.dll"].some((dll) =>
+      exists(path.win32.join(runtimeDir, dll)),
+    ),
   );
+}
+
+let serviceShellIsMsysCache: boolean | undefined;
+
+/** Whether services run under an MSYS or Cygwin shell, which is only ever on Windows. */
+function serviceShellIsMsys(): boolean {
+  if (serviceShellIsMsysCache === undefined) {
+    serviceShellIsMsysCache = isWindows && isMsysShell(serviceShell());
+  }
+  return serviceShellIsMsysCache;
 }
 
 /**
@@ -117,23 +142,30 @@ const SERVICE_TAG_VAR = "CLIER_SERVICE_TAG";
  * `\\` becomes `\`, so `printf '%s' 'a\\b'` would print `a\b`. The environment
  * reaches bash unchanged, so the command travels there instead, and bash runs it
  * with `eval`, which parses it as `sh -c` does on macOS and Linux. The variable is
- * unset before the command runs.
+ * unset before the command runs. Bash's error messages name `eval` where they would
+ * name `-c`.
  */
 const SERVICE_COMMAND_VAR = "CLIER_SERVICE_COMMAND";
 
 /**
- * Prints the Windows PID of every MSYS process whose environment holds
+ * Prints `winpid:<Windows PID>` for every MSYS process whose environment holds
  * `CLIER_SERVICE_TAG=$1`. MSYS lists its processes under /proc, each with its
  * environment as NUL-separated entries (hence `grep -z`; `-x` matches a whole entry)
- * and its Windows PID in `winpid`.
+ * and its Windows PID in `winpid`. grep is named by its MSYS path, which every MSYS
+ * and Cygwin installation has whatever PATH says. It exits 2 when a process ends
+ * while it reads, which is no failure; any higher status, such as bash's 127 for a
+ * missing program, fails the scan.
  */
 const TAGGED_PROCESSES_SCRIPT =
-  `for f in $(grep -lzsxF -e "${SERVICE_TAG_VAR}=$1" /proc/[0-9]*/environ); do ` +
-  `read -r w 2>/dev/null < "\${f%environ}winpid" && echo "$w"; done; exit 0`;
+  `found=$(/usr/bin/grep -lzsxF -e "${SERVICE_TAG_VAR}=$1" /proc/[0-9]*/environ); ` +
+  `s=$?; [ "$s" -le 2 ] || exit "$s"; ` +
+  `for f in $found; do read -r w 2>/dev/null < "\${f%environ}winpid" && echo "winpid:$w"; done; exit 0`;
 
 /**
  * The Windows PIDs of the processes that carry a service's tag. This runs under the
  * service's own shell because each MSYS installation lists only its own processes.
+ * Only `winpid:` lines count, so nothing else the shell prints (from a `BASH_ENV`
+ * file, say) is taken for a PID.
  */
 function findTaggedProcesses(shell: string, tag: string): Promise<number[]> {
   return new Promise((resolve, reject) => {
@@ -144,14 +176,16 @@ function findTaggedProcesses(shell: string, tag: string): Promise<number[]> {
       (error, stdout) => {
         if (error) {
           reject(error);
-        } else {
-          resolve(
-            stdout
-              .split(/\s+/)
-              .filter((word) => /^\d+$/.test(word))
-              .map(Number),
-          );
+          return;
         }
+        const pids: number[] = [];
+        for (const line of stdout.split(/\r?\n/)) {
+          const match = /^winpid:(\d+)$/.exec(line.trim());
+          if (match) {
+            pids.push(Number(match[1]));
+          }
+        }
+        resolve(pids);
       },
     );
   });
@@ -161,8 +195,9 @@ function isRunning(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    // EPERM: it is running, but this process may not end it
+    return (err as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 
@@ -185,16 +220,16 @@ function isRunning(pid: number): boolean {
  * each process that MSYS's /proc shows holding that tag, with its tree. /proc lists
  * MSYS processes, and a native program's children are reached through its tree.
  *
- * Still missed: a process started with its environment cleared (`env -i`), and the
- * child of a native program that has exited.
+ * Still missed, among others: a process started with the tag taken out of its
+ * environment (`env -i`, `unset`), the child of a native program that has exited,
+ * and a process suspended at the Windows level, by a debugger say. Reading a
+ * process's environment asks the process, so each suspended MSYS process on the
+ * machine, the service's or not, also makes the scan wait about a second.
  */
-async function killTree(
-  pid: number,
-  shell: string | true,
-  tag: string | undefined,
-): Promise<void> {
+async function killTree(pid: number, tag: string | undefined): Promise<void> {
   const targets = new Set([pid]);
-  if (tag !== undefined && isPosixShell(shell)) {
+  const shell = serviceShell();
+  if (tag !== undefined && typeof shell === "string") {
     try {
       for (const found of await findTaggedProcesses(shell, tag)) {
         targets.add(found);
@@ -365,7 +400,7 @@ export class ManagedProcess extends EventEmitter {
   private stdoutClosed = false;
   private stderrClosed = false;
   private exitInfo?: { code: number | null; signal: string | null };
-  /** This run's {@link SERVICE_TAG_VAR} value, on Windows under a POSIX shell. */
+  /** This run's {@link SERVICE_TAG_VAR} value, under an MSYS or Cygwin shell. */
   private serviceTag?: string;
 
   constructor(config: ProcessConfig) {
@@ -471,11 +506,12 @@ export class ManagedProcess extends EventEmitter {
       const shell = serviceShell();
       const env: NodeJS.ProcessEnv = { ...process.env, ...this.config.env };
       let command = this.config.command;
-      // On Windows the command reaches bash through the environment, not the command
-      // line (see SERVICE_COMMAND_VAR), and everything it starts carries this run's
-      // tag, which is how stop() finds it all (see killTree).
+      // Under Git's bash, or another MSYS or Cygwin shell, the command reaches the
+      // shell through the environment, not the command line (see
+      // SERVICE_COMMAND_VAR), and everything it starts carries this run's tag, which
+      // is how stop() finds it all (see killTree).
       this.serviceTag = undefined;
-      if (isWindows && isPosixShell(shell)) {
+      if (serviceShellIsMsys()) {
         this.serviceTag = randomUUID();
         env[SERVICE_TAG_VAR] = this.serviceTag;
         env[SERVICE_COMMAND_VAR] = command;
@@ -590,15 +626,13 @@ export class ManagedProcess extends EventEmitter {
           // Kill process (or entire process group if detached) with SIGKILL
           try {
             if (isWindows) {
-              killTree(this.child.pid, serviceShell(), this.serviceTag).catch(
-                (err) => {
-                  logger.error("Failed to force kill process", {
-                    name: this.config.name,
-                    pid,
-                    error: err instanceof Error ? err.message : String(err),
-                  });
-                },
-              );
+              killTree(this.child.pid, this.serviceTag).catch((err) => {
+                logger.error("Failed to force kill process", {
+                  name: this.config.name,
+                  pid,
+                  error: err instanceof Error ? err.message : String(err),
+                });
+              });
             } else if (detached) {
               process.kill(-this.child.pid, "SIGKILL");
             } else {
@@ -657,7 +691,7 @@ export class ManagedProcess extends EventEmitter {
         // No signals or process groups on Windows: end the shell and everything it
         // started (see killTree). This is immediate; there is no graceful phase.
         const child = this.child!;
-        killTree(child.pid!, serviceShell(), this.serviceTag).catch((err) => {
+        killTree(child.pid!, this.serviceTag).catch((err) => {
           logger.warn("Failed to kill process tree, trying single process", {
             name: this.config.name,
             pid: child.pid,
