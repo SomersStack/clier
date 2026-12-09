@@ -67,15 +67,24 @@ export function isNamedPipe(socketPath: string): boolean {
  * `fs.existsSync` must not be used on a pipe: it opens it, which takes one of the few
  * connections the server keeps ready, and once those are taken (by two checks in a
  * row, or while the daemon is busy) it returns false for a daemon that is running.
- * Listing the pipe namespace opens nothing.
+ * Listing the pipe namespace opens nothing. It is listed with `fs.opendirSync`:
+ * `fs.readdirSync` fails on it with ENOTDIR under Node 20.
  */
 export function socketExists(socketPath: string): boolean {
   if (isNamedPipe(socketPath)) {
     const name = socketPath.slice(PIPE_NAMESPACE.length).toLowerCase();
     try {
-      return fs
-        .readdirSync(PIPE_NAMESPACE)
-        .some((entry) => entry.toLowerCase() === name);
+      const pipes = fs.opendirSync(PIPE_NAMESPACE);
+      try {
+        for (let pipe = pipes.readSync(); pipe; pipe = pipes.readSync()) {
+          if (pipe.name.toLowerCase() === name) {
+            return true;
+          }
+        }
+        return false;
+      } finally {
+        pipes.closeSync();
+      }
     } catch {
       return fs.existsSync(socketPath);
     }
