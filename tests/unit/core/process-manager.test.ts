@@ -448,6 +448,95 @@ describe("ProcessManager", () => {
       expect(attempt).toBe(1);
     }, 10000);
 
+    describe("a stop while a restart is pending", () => {
+      const restartDelay = 300;
+
+      /**
+       * Start a service that fails at once and waits `restartDelay` to start again.
+       * Returns how many times it started so far, read on demand.
+       */
+      async function startFailingService(
+        name: string,
+        onRestart?: (name: string) => void,
+      ): Promise<{ starts: () => number; restarted: Promise<void> }> {
+        let starts = 0;
+        manager.on("start", (n) => {
+          if (n === name) starts++;
+        });
+        const restarted = new Promise<void>((resolve) => {
+          manager.on("restart", (n) => {
+            if (n !== name) return;
+            onRestart?.(n);
+            resolve();
+          });
+        });
+        await manager.startProcess({
+          name,
+          command: "exit 1",
+          type: "service",
+          restart: { enabled: true, maxRetries: 5, delay: restartDelay },
+        });
+        return { starts: () => starts, restarted };
+      }
+
+      const pastTheRestart = () =>
+        new Promise((r) => setTimeout(r, restartDelay * 2));
+
+      it("stopProcess cancels it", async () => {
+        const svc = await startFailingService("pending-stop");
+        await svc.restarted;
+
+        await manager.stopProcess("pending-stop");
+        await pastTheRestart();
+
+        expect(svc.starts()).toBe(1);
+        expect(manager.getStatus("pending-stop")?.status).toBe("stopped");
+      }, 10000);
+
+      it("a stop from a restart listener cancels it", async () => {
+        // The listener runs before the restart timer exists
+        const svc = await startFailingService("pending-listener", (n) => {
+          void manager.stopProcess(n);
+        });
+        await svc.restarted;
+        await pastTheRestart();
+
+        expect(svc.starts()).toBe(1);
+      }, 10000);
+
+      it("stopAllInstances cancels it", async () => {
+        const svc = await startFailingService("pending-all");
+        await svc.restarted;
+
+        await manager.stopAllInstances("pending-all");
+        await pastTheRestart();
+
+        expect(svc.starts()).toBe(1);
+      }, 10000);
+
+      it("deleteProcess cancels it", async () => {
+        // Otherwise the service starts again after it was removed, no longer tracked
+        const svc = await startFailingService("pending-delete");
+        await svc.restarted;
+
+        await manager.deleteProcess("pending-delete");
+        await pastTheRestart();
+
+        expect(svc.starts()).toBe(1);
+      }, 10000);
+
+      it("shutdown cancels it", async () => {
+        // Otherwise the service starts again after the shutdown, no longer tracked
+        const svc = await startFailingService("pending-shutdown");
+        await svc.restarted;
+
+        await manager.shutdown(1000);
+        await pastTheRestart();
+
+        expect(svc.starts()).toBe(1);
+      }, 10000);
+    });
+
     it("should not auto-restart tasks", async () => {
       const config: ProcessConfig = {
         name: "test-task-no-restart",

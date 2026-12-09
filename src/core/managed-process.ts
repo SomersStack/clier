@@ -578,6 +578,14 @@ export class ManagedProcess extends EventEmitter {
   }
 
   /**
+   * Whether the process exited and waits to be restarted: not running, and starting
+   * again unless a stop cancels it.
+   */
+  get isRestartPending(): boolean {
+    return this._status === "restarting" && !this.stopRequested;
+  }
+
+  /**
    * Set the completion status (used by success_filter to override exit-code-based status)
    */
   set completionStatus(value: "success" | "failed" | undefined) {
@@ -708,6 +716,16 @@ export class ManagedProcess extends EventEmitter {
    * @param timeout - Milliseconds to wait before force-killing (default: 5000)
    */
   async stop(force = false, timeout = 5000): Promise<void> {
+    if (this._status === "restarting") {
+      // It exited and waits to start again: the stop cancels that, or the process
+      // would come back after it was stopped
+      this.preventRestart();
+      this._status = "stopped";
+      logger.info("Stopped a process that was waiting to restart", {
+        name: this.config.name,
+      });
+      return;
+    }
     if (this._status !== "running" || !this.child) {
       logger.debug("Process not running, nothing to stop", {
         name: this.config.name,
@@ -1048,6 +1066,12 @@ export class ManagedProcess extends EventEmitter {
     this.emit("restart", this.restartCount);
 
     this.restartTimer = setTimeout(() => {
+      this.restartTimer = undefined;
+      // A stop while it waited cancels the restart, even one that came before
+      // this timer was set, from a listener of the restart event
+      if (this.stopRequested) {
+        return;
+      }
       this.start().catch((err) => {
         logger.error("Restart failed", {
           name: this.config.name,

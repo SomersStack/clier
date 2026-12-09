@@ -383,8 +383,12 @@ export class WorkflowEngine {
       }
 
       case "stop": {
-        // Stop all instances (including allow_duplicates instances like "worker#1", "worker#2")
-        if (this.processManager.isAnyInstanceRunning(step.process!)) {
+        // Stop all instances (including allow_duplicates instances like "worker#1", "worker#2"),
+        // and cancel the restart of any that exited and waits to start again
+        if (
+          this.processManager.isAnyInstanceRunning(step.process!) ||
+          this.processManager.isAnyInstanceRestartPending(step.process!)
+        ) {
           await this.processManager.stopAllInstances(step.process!);
         } else if (this.processManager.isRunning(step.process!)) {
           await this.processManager.stopProcess(step.process!);

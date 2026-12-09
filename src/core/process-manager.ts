@@ -197,7 +197,8 @@ export class ProcessManager extends EventEmitter {
       return; // Already deleted, no-op
     }
 
-    if (process.isRunning) {
+    // Also one that exited and waits to restart, or it starts again untracked
+    if (process.isRunning || process.isRestartPending) {
       await process.stop();
     }
 
@@ -374,6 +375,15 @@ export class ProcessManager extends EventEmitter {
 
     await Promise.all(stopPromises);
 
+    // A process that exited and waits to restart is not running, so nothing above
+    // stopped it. Cancel its restart, or it would start again after the shutdown,
+    // no longer tracked here.
+    for (const p of this.processes.values()) {
+      if (p.isRestartPending) {
+        await p.stop();
+      }
+    }
+
     // Clear all processes
     this.processes.clear();
 
@@ -427,11 +437,32 @@ export class ProcessManager extends EventEmitter {
     const prefix = `${baseName}#`;
     const stopPromises: Promise<void>[] = [];
     for (const [name, process] of this.processes) {
-      if ((name === baseName || name.startsWith(prefix)) && process.isRunning) {
+      if (
+        (name === baseName || name.startsWith(prefix)) &&
+        (process.isRunning || process.isRestartPending)
+      ) {
         stopPromises.push(process.stop());
       }
     }
     await Promise.all(stopPromises);
+  }
+
+  /**
+   * Whether any instance of a base process name exited and waits to be restarted
+   *
+   * @param baseName - The base process name (without instance suffix)
+   */
+  isAnyInstanceRestartPending(baseName: string): boolean {
+    const prefix = `${baseName}#`;
+    for (const [name, process] of this.processes) {
+      if (
+        (name === baseName || name.startsWith(prefix)) &&
+        process.isRestartPending
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

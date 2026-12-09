@@ -16,6 +16,7 @@ function createMockProcessManager(): ProcessManager {
       const status = mock.getStatus(name);
       return status?.status === "running";
     }),
+    isAnyInstanceRestartPending: vi.fn().mockReturnValue(false),
     stopProcess: vi.fn().mockResolvedValue(undefined),
     stopAllInstances: vi.fn().mockResolvedValue(undefined),
     restartProcess: vi.fn().mockResolvedValue(undefined),
@@ -224,6 +225,24 @@ describe("WorkflowEngine", () => {
 
       expect(processManager.isRunning).toHaveBeenCalledWith("backend");
       expect(processManager.stopProcess).toHaveBeenCalledWith("backend");
+    });
+
+    it("should cancel a pending restart on 'stop'", async () => {
+      // The service exited and waits to start again: it is not running, but the
+      // stop must still reach it, or it comes back after the workflow stopped it
+      vi.mocked(processManager.isAnyInstanceRestartPending).mockReturnValue(
+        true,
+      );
+
+      const wf = createWorkflow({
+        name: "stop-pending-wf",
+        steps: [{ action: "stop", process: "backend" }],
+      });
+
+      engine.loadWorkflows([wf]);
+      await engine.triggerWorkflow("stop-pending-wf");
+
+      expect(processManager.stopAllInstances).toHaveBeenCalledWith("backend");
     });
 
     it("should skip 'stop' when process is not running", async () => {
