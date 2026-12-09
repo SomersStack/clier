@@ -644,7 +644,8 @@ export class Orchestrator {
       restart: (() => {
         const restartMode =
           item.restart ?? (item.type === "service" ? "on-failure" : "never");
-        if (restartMode === "never") return undefined;
+        // Not undefined: a process with no policy restarts on failure
+        if (restartMode === "never") return { enabled: false };
         return {
           enabled: true,
           maxRetries: 10,

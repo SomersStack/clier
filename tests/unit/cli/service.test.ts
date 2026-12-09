@@ -194,6 +194,25 @@ describe("Service Commands", () => {
       });
     });
 
+    it("should add a service that never restarts with --restart never", async () => {
+      // A service with no restart policy restarts on failure, so "never" must
+      // send one that turns restarting off
+      mockClient.request.mockResolvedValue({ success: true });
+
+      const exitCode = await serviceAddCommand("my-service", {
+        command: "node server.js",
+        restart: "never",
+      });
+
+      expect(exitCode).toBe(0);
+      expect(mockClient.request).toHaveBeenCalledWith("process.add", {
+        config: expect.objectContaining({
+          type: "service",
+          restart: { enabled: false },
+        }),
+      });
+    });
+
     it("should add a task type process", async () => {
       mockClient.request.mockResolvedValue({ success: true });
 
@@ -210,7 +229,7 @@ describe("Service Commands", () => {
           type: "task",
           cwd: undefined,
           env: undefined,
-          restart: undefined,
+          restart: { enabled: false },
         },
       });
     });

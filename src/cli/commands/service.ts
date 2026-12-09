@@ -228,7 +228,8 @@ export async function serviceAddCommand(
         const type = options.type || "service";
         const mode =
           options.restart ?? (type === "service" ? "on-failure" : "never");
-        if (mode === "never") return undefined;
+        // Not undefined: a process with no policy restarts on failure
+        if (mode === "never") return { enabled: false };
         return { enabled: true, mode };
       })(),
     };
