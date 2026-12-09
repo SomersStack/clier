@@ -3,10 +3,14 @@
  * (resolveServiceShell, findGitBash, isMsysShell).
  *
  * They take the platform, PATH and a file-exists check as arguments, so the
- * Windows cases run on every OS.
+ * Windows cases run on every OS. isMsysShell takes the probe that asks the shell, so
+ * it too runs on every OS, except where it asks real programs.
  */
 
-import { describe, it, expect } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import {
   findGitBash,
   isMsysShell,
@@ -111,36 +115,103 @@ describe("resolveServiceShell", () => {
 });
 
 describe("isMsysShell", () => {
-  const gitRuntime = `${GIT}\\usr\\bin\\msys-2.0.dll`;
+  /** A probe runner that gets this answer from the shell. */
+  const answers = (stdout: string) => () => stdout;
+  /** A probe runner whose shell exits with this status, or (null) never ran. */
+  const fails = (status: number | null) => () => {
+    throw Object.assign(new Error(`probe failed: ${status}`), { status });
+  };
+  const SCOOP_SHIM = "C:\\Users\\dev\\scoop\\shims\\bash.exe";
 
-  it("knows Git's bash and sh by the MSYS runtime, the launcher's in ..\\usr\\bin", () => {
-    const disk = onDisk(gitRuntime);
-    expect(isMsysShell(`${GIT}\\bin\\bash.exe`, disk)).toBe(true);
-    expect(isMsysShell(`${GIT}\\usr\\bin\\bash.exe`, disk)).toBe(true);
-    expect(isMsysShell(`${GIT}\\usr\\bin\\sh.exe`, disk)).toBe(true);
+  it("asks the shell, and believes a Windows PID from /proc", () => {
+    const msys = answers("winpid:4242\n");
+    expect(isMsysShell(`${GIT}\\bin\\bash.exe`, msys)).toBe(true);
+    expect(isMsysShell(`${GIT}\\usr\\bin\\dash.exe`, msys)).toBe(true);
+    expect(isMsysShell("C:/msys64/usr/bin/bash", msys)).toBe(true);
+    // Scoop's shim has no Git files beside it, but runs Git's bash
+    expect(isMsysShell(SCOOP_SHIM, msys)).toBe(true);
   });
 
-  it("knows MSYS2's and Cygwin's bash", () => {
+  it("reads only the winpid line of what the shell prints", () => {
     expect(
-      isMsysShell(
-        "C:/msys64/usr/bin/bash",
-        onDisk("C:\\msys64\\usr\\bin\\msys-2.0.dll"),
-      ),
+      isMsysShell(SCOOP_SHIM, answers("from BASH_ENV\r\nwinpid:7\r\n")),
     ).toBe(true);
-    expect(
-      isMsysShell(
-        "C:\\cygwin64\\bin\\bash.exe",
-        onDisk("C:\\cygwin64\\bin\\cygwin1.dll"),
-      ),
-    ).toBe(true);
+    expect(isMsysShell(SCOOP_SHIM, answers("4242\n"))).toBe(false);
+    expect(isMsysShell(SCOOP_SHIM, answers("winpid:\n"))).toBe(false);
   });
 
-  it("rejects WSL's bash, a bare name, cmd.exe and other shells", () => {
-    const disk = onDisk(gitRuntime);
-    expect(isMsysShell(`${SYSTEM32}\\bash.exe`, disk)).toBe(false);
-    expect(isMsysShell("bash", disk)).toBe(false);
-    expect(isMsysShell(true, disk)).toBe(false);
-    expect(isMsysShell(`${SYSTEM32}\\cmd.exe`, disk)).toBe(false);
-    expect(isMsysShell(`${GIT}\\usr\\bin\\pwsh.exe`, disk)).toBe(false);
+  it("says no for a shell that answers without a Windows PID, as WSL's does, or fails", () => {
+    expect(isMsysShell(`${SYSTEM32}\\bash.exe`, answers(""))).toBe(false);
+    expect(isMsysShell(SCOOP_SHIM, fails(2))).toBe(false);
+    expect(isMsysShell(SCOOP_SHIM, fails(127))).toBe(false);
   });
+
+  it("throws when the shell could not be asked, so that it can be asked again", () => {
+    expect(() => isMsysShell(SCOOP_SHIM, fails(null))).toThrow("probe failed");
+    expect(() => isMsysShell("C:\\no\\such\\dir\\bash.exe")).toThrow();
+  });
+
+  it("asks no bare name, cmd.exe or other shell", () => {
+    let asked = 0;
+    const counted = () => {
+      asked++;
+      return "winpid:4242\n";
+    };
+    expect(isMsysShell("bash", counted)).toBe(false);
+    expect(isMsysShell(true, counted)).toBe(false);
+    expect(isMsysShell(`${SYSTEM32}\\cmd.exe`, counted)).toBe(false);
+    expect(isMsysShell(`${GIT}\\usr\\bin\\pwsh.exe`, counted)).toBe(false);
+    expect(isMsysShell(`${GIT}\\git-bash.exe`, counted)).toBe(false);
+    expect(asked).toBe(0);
+  });
+
+  describe.runIf(process.platform === "win32")(
+    "on Windows, asking real programs",
+    () => {
+      const gitBash = findGitBash(process.env.PATH ?? "");
+      let dir: string;
+
+      beforeAll(() => {
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), "clier-msys-probe-"));
+      });
+
+      afterAll(() => {
+        fs.rmSync(dir, { recursive: true, force: true });
+      });
+
+      it.runIf(gitBash !== undefined)(
+        "says yes for Git's bash (needs Git's bash on PATH)",
+        () => {
+          expect(isMsysShell(gitBash!)).toBe(true);
+        },
+      );
+
+      it("says no for a program that runs the probe and prints no Windows PID", () => {
+        // cmd.exe ignores -c and exits 0, much as WSL's bash prints nothing
+        const sh = path.join(dir, "sh.exe");
+        fs.copyFileSync(
+          path.join(
+            process.env.SystemRoot ?? "C:\\Windows",
+            "System32",
+            "cmd.exe",
+          ),
+          sh,
+        );
+        expect(isMsysShell(sh)).toBe(false);
+      });
+
+      it("says no for a program that fails the probe", () => {
+        const bash = path.join(dir, "bash.exe");
+        fs.copyFileSync(
+          path.join(
+            process.env.SystemRoot ?? "C:\\Windows",
+            "System32",
+            "where.exe",
+          ),
+          bash,
+        );
+        expect(isMsysShell(bash)).toBe(false);
+      });
+    },
+  );
 });

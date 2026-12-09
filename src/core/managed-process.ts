@@ -6,7 +6,7 @@
  * event bus could deliver exit events before stdout was fully received.
  */
 
-import { spawn, execFile, ChildProcess } from "child_process";
+import { spawn, execFile, execFileSync, ChildProcess } from "child_process";
 import { randomUUID } from "crypto";
 import { EventEmitter } from "events";
 import * as fs from "fs";
@@ -89,17 +89,55 @@ function serviceShell(): string | true {
 }
 
 /**
+ * The Windows PIDs in a script's `winpid:<n>` lines. Every other line is ignored, so
+ * nothing else a shell prints (from a `BASH_ENV` file, say) is taken for a PID.
+ */
+function winpidLines(stdout: string): number[] {
+  const pids: number[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = /^winpid:(\d+)$/.exec(line.trim());
+    if (match) {
+      pids.push(Number(match[1]));
+    }
+  }
+  return pids;
+}
+
+/**
+ * Prints `winpid:<n>` under an MSYS or Cygwin shell, which keep each process's
+ * Windows PID in /proc/<pid>/winpid, and nothing under any other shell. It uses only
+ * shell builtins, so it works whatever PATH says.
+ */
+const MSYS_PROBE_SCRIPT = `read -r w 2>/dev/null < /proc/self/winpid && echo "winpid:$w"; exit 0`;
+
+function runMsysProbe(shell: string): string {
+  return execFileSync(shell, ["-c", MSYS_PROBE_SCRIPT], {
+    windowsHide: true,
+    timeout: 10000,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+/**
  * Whether `shell` is a POSIX shell of MSYS or Cygwin, such as Git's bash: one that
- * reads its command line by Cygwin's rules and lists its processes under /proc. The
- * runtime DLL beside it tells; for Git's `bin\bash.exe`, a launcher, the DLL is in
- * `..\usr\bin`. WSL's bash.exe has none, and a bare name such as `bash` is not
- * trusted, since Windows looks for it in System32, where WSL's is, before PATH.
+ * reads its command line by Cygwin's rules and lists its processes under /proc.
+ *
+ * The shell is asked, since nothing on disk tells reliably: Scoop, for one, puts
+ * Git's bash behind a shim of its own, in a folder with no Git files in it, and the
+ * shim passes the command line and environment through to Git's bash. WSL's
+ * bash.exe answers no. Only an absolute path with the name of a POSIX shell is
+ * asked: a bare name such as `bash` could start a different program for each
+ * service's working directory, and cmd.exe or PowerShell would not read the script.
+ *
+ * Throws when the shell could not be started or did not answer in time, so that
+ * the question can be asked again.
  *
  * @internal Exported for tests.
  */
 export function isMsysShell(
   shell: string | true,
-  exists: (file: string) => boolean = fs.existsSync,
+  run: (shell: string) => string = runMsysProbe,
 ): shell is string {
   if (
     typeof shell !== "string" ||
@@ -108,20 +146,52 @@ export function isMsysShell(
   ) {
     return false;
   }
-  const dir = path.win32.dirname(shell);
-  return [dir, path.win32.resolve(dir, "..", "usr", "bin")].some((runtimeDir) =>
-    ["msys-2.0.dll", "cygwin1.dll"].some((dll) =>
-      exists(path.win32.join(runtimeDir, dll)),
-    ),
-  );
+  let stdout: string;
+  try {
+    stdout = run(shell);
+  } catch (err) {
+    // It ran and failed, which no MSYS shell does with this script
+    if (typeof (err as { status?: unknown }).status === "number") {
+      return false;
+    }
+    throw err;
+  }
+  return winpidLines(stdout).length > 0;
 }
 
 let serviceShellIsMsysCache: boolean | undefined;
 
-/** Whether services run under an MSYS or Cygwin shell, which is only ever on Windows. */
+/**
+ * Whether services run under an MSYS or Cygwin shell, which is only ever on Windows.
+ *
+ * The shell is asked once per daemon, at the first start, and synchronously, so a
+ * start still reaches spawn() without waiting and a stop() can never come between.
+ * The shell does not change while the daemon runs.
+ */
 function serviceShellIsMsys(): boolean {
-  if (serviceShellIsMsysCache === undefined) {
-    serviceShellIsMsysCache = isWindows && isMsysShell(serviceShell());
+  if (serviceShellIsMsysCache !== undefined) {
+    return serviceShellIsMsysCache;
+  }
+  if (!isWindows) {
+    serviceShellIsMsysCache = false;
+    return false;
+  }
+  const shell = serviceShell();
+  try {
+    serviceShellIsMsysCache = isMsysShell(shell);
+  } catch (err) {
+    // Not cached: the next start asks again
+    logger.warn(
+      "Could not ask the service shell whether it is MSYS's or Cygwin's; starting this service as under any other shell",
+      { shell, error: err instanceof Error ? err.message : String(err) },
+    );
+    return false;
+  }
+  if (!serviceShellIsMsysCache && typeof shell === "string") {
+    logger.warn(
+      "The service shell is not MSYS's or Cygwin's, as Git's bash is: services get their commands on its command line, and a stop ends only its process tree",
+      { shell },
+    );
   }
   return serviceShellIsMsysCache;
 }
@@ -154,18 +224,18 @@ const SERVICE_COMMAND_VAR = "CLIER_SERVICE_COMMAND";
  * and its Windows PID in `winpid`. grep is named by its MSYS path, which every MSYS
  * and Cygwin installation has whatever PATH says. It exits 2 when a process ends
  * while it reads, which is no failure; any higher status, such as bash's 127 for a
- * missing program, fails the scan.
+ * missing program, fails the scan. The file names are read a line at a time, not
+ * split out of `$found`, because zsh does not split an unquoted variable.
  */
 const TAGGED_PROCESSES_SCRIPT =
   `found=$(/usr/bin/grep -lzsxF -e "${SERVICE_TAG_VAR}=$1" /proc/[0-9]*/environ); ` +
   `s=$?; [ "$s" -le 2 ] || exit "$s"; ` +
-  `for f in $found; do read -r w 2>/dev/null < "\${f%environ}winpid" && echo "winpid:$w"; done; exit 0`;
+  `echo "$found" | while read -r f; do ` +
+  `[ -n "$f" ] && read -r w 2>/dev/null < "\${f%environ}winpid" && echo "winpid:$w"; done; exit 0`;
 
 /**
  * The Windows PIDs of the processes that carry a service's tag. This runs under the
  * service's own shell because each MSYS installation lists only its own processes.
- * Only `winpid:` lines count, so nothing else the shell prints (from a `BASH_ENV`
- * file, say) is taken for a PID.
  */
 function findTaggedProcesses(shell: string, tag: string): Promise<number[]> {
   return new Promise((resolve, reject) => {
@@ -176,16 +246,9 @@ function findTaggedProcesses(shell: string, tag: string): Promise<number[]> {
       (error, stdout) => {
         if (error) {
           reject(error);
-          return;
+        } else {
+          resolve(winpidLines(stdout));
         }
-        const pids: number[] = [];
-        for (const line of stdout.split(/\r?\n/)) {
-          const match = /^winpid:(\d+)$/.exec(line.trim());
-          if (match) {
-            pids.push(Number(match[1]));
-          }
-        }
-        resolve(pids);
       },
     );
   });
