@@ -181,6 +181,7 @@ export class EventBus {
         code: number | null,
         signal: string | null,
         logs: ExitLogs,
+        stopRequested: boolean,
       ) => {
         const event: ClierEvent = {
           name: "process:exit",
@@ -189,6 +190,9 @@ export class EventBus {
           data: {
             code,
             signal,
+            // Whether a stop ended it, which no exit code tells: a stopped
+            // process exits by signal on macOS and Linux, and 1 on Windows
+            stopRequested,
             // Include complete stdout/stderr captured before exit
             stdout: logs.stdout,
             stderr: logs.stderr,

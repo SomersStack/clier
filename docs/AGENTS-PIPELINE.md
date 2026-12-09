@@ -146,7 +146,7 @@ Stages group related pipeline items with shared configuration:
 **Built-in Events:**
 - `${name}:error` - stderr output (if `on_stderr: true`)
 - `${name}:success` - clean exit (exit 0) for tasks, or services with `restart: "on-failure"` / `"never"`
-- `${name}:crashed` - non-zero exit (if `on_crash: true`)
+- `${name}:crashed` - non-zero exit that no stop caused (if `on_crash: true`)
 - `circuit-breaker:triggered` - too many crashes (3 in 5 sec)
 
 **Event Naming Convention:** `process:event-type`

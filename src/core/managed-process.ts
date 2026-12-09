@@ -450,7 +450,13 @@ export interface ExitLogs {
 export interface ManagedProcessEvents {
   stdout: (data: string, timestamp: number) => void;
   stderr: (data: string, timestamp: number) => void;
-  exit: (code: number | null, signal: string | null, logs: ExitLogs) => void;
+  /** `stopRequested`: the process ended because stop() asked it to. */
+  exit: (
+    code: number | null,
+    signal: string | null,
+    logs: ExitLogs,
+    stopRequested: boolean,
+  ) => void;
   start: (pid: number) => void;
   restart: (attempt: number) => void;
   error: (error: Error) => void;
@@ -923,7 +929,7 @@ export class ManagedProcess extends EventEmitter {
       stderr: [...this.pendingStderr],
     };
 
-    this.emit("exit", code, signal, logs);
+    this.emit("exit", code, signal, logs, this.stopRequested);
 
     // Clear buffers
     this.resetBuffers();
@@ -1067,7 +1073,7 @@ export class ManagedProcess extends EventEmitter {
       stderr: [...this.pendingStderr],
     };
 
-    this.emit("exit", code, signal, logs);
+    this.emit("exit", code, signal, logs, this.stopRequested);
 
     // Clear buffers
     this.resetBuffers();

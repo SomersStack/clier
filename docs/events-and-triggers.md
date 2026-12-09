@@ -41,12 +41,13 @@ The flow works like this: a process writes to stdout or exits → clier matches 
 |---|---|---|---|---|
 | `<name>:success` | Process exits with code 0 (or `success_filter` matches) | `"success"` | `{ code }` | `success_filter` |
 | `<name>:error` | Process writes to stderr | `"error"` | stderr line | `events.on_stderr` |
-| `<name>:crashed` | Process exits with non-zero code (and `success_filter` doesn't match) | `"crashed"` | `{ code, signal }` | `events.on_crash` |
+| `<name>:crashed` | Process exits with non-zero code (and `success_filter` doesn't match), and no stop ended it | `"crashed"` | `{ code, signal }` | `events.on_crash` |
 | Custom events | Stdout line matches an `on_stdout` pattern | `"custom"` | matched line | `events.on_stdout` |
 | `circuit-breaker:triggered` | A process exceeds the crash threshold | `"custom"` | `{ crashCount, threshold }` | `safety.circuit_breaker` |
 
 Notes:
 - `:success` and `:crashed` are mutually exclusive — a process exit produces one or the other, never both.
+- A process that clier stops (`clier service stop`, a restart, a workflow `stop` step) did not crash, whatever it exits with: its exit emits no `:crashed` and does not count toward the circuit breaker.
 - Services with `restart: "always"` that exit with code 0 do **not** emit `:success` (they restart instead).
 
 ## Emitting Events

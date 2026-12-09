@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ESM `require()` error in watcher causing `clier reload` to fail with "require is not defined"
 - Updated `clier reload` description to clarify it keeps same daemon PID but restarts all processes
 - The daemon failed to start when Clier was installed under a path containing a space or another character that URLs escape: it located its entry script through `URL.pathname`, which keeps escapes such as `%20`
+- A process that Clier was asked to stop (by `clier service stop`, a restart, or a workflow's `stop` step) was taken for a crash: its exit logged "crashed with exit code NaN" (1 on Windows), emitted `<name>:crashed`, which starts the processes and workflows that trigger on it, and counted toward the circuit breaker when it exited with a code, as every stopped process does on Windows. Such an exit now logs that the process stopped, and does neither
 
 ## [0.1.0] - 2024-01-21
 

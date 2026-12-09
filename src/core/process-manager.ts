@@ -34,11 +34,13 @@ export interface ShutdownResult {
 export interface ProcessManagerEvents {
   stdout: (name: string, data: string, timestamp: number) => void;
   stderr: (name: string, data: string, timestamp: number) => void;
+  /** `stopRequested`: the process ended because a stop asked it to. */
   exit: (
     name: string,
     code: number | null,
     signal: string | null,
     logs: ExitLogs,
+    stopRequested: boolean,
   ) => void;
   start: (name: string, pid: number) => void;
   restart: (name: string, attempt: number) => void;
@@ -465,8 +467,13 @@ export class ProcessManager extends EventEmitter {
 
     process.on(
       "exit",
-      (code: number | null, signal: string | null, logs: ExitLogs) => {
-        this.emit("exit", name, code, signal, logs);
+      (
+        code: number | null,
+        signal: string | null,
+        logs: ExitLogs,
+        stopRequested: boolean,
+      ) => {
+        this.emit("exit", name, code, signal, logs, stopRequested);
       },
     );
 

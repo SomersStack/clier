@@ -420,6 +420,63 @@ describe("EventHandler", () => {
 
       expect(emittedEvents).toHaveLength(0);
     });
+
+    // A stop ends a process by signal on macOS and Linux, so with no exit code,
+    // and on Windows, where taskkill /F ends it, with exit code 1
+    describe.each([
+      { os: "macOS and Linux", code: null, signal: "SIGTERM" },
+      { os: "Windows", code: 1, signal: null },
+    ])("when a stop ended the process ($os)", ({ code, signal }) => {
+      const exitEvent = (stopRequested: boolean): ClierEvent => ({
+        name: "process:exit",
+        processName: "backend",
+        type: "custom",
+        data: { code, signal, stopRequested, stdout: [], stderr: [] },
+        timestamp: Date.now(),
+      });
+
+      it("should emit no crashed event", () => {
+        handler.registerPipelineItem(
+          createPipelineItem({ name: "backend", type: "service" }),
+        );
+        const emittedEvents: ClierEvent[] = [];
+        handler.on("backend:crashed", (event) => emittedEvents.push(event));
+        handler.on("backend:success", (event) => emittedEvents.push(event));
+
+        handler.handleEvent(exitEvent(true));
+
+        expect(emittedEvents).toHaveLength(0);
+      });
+
+      it("should emit no crashed event when its success_filter did not match", () => {
+        handler.registerPipelineItem(
+          createPipelineItem({
+            name: "backend",
+            success_filter: { stdout_pattern: "Build succeeded" },
+          }),
+        );
+        const emittedEvents: ClierEvent[] = [];
+        handler.on("backend:crashed", (event) => emittedEvents.push(event));
+        handler.on("backend:success", (event) => emittedEvents.push(event));
+
+        handler.handleEvent(exitEvent(true));
+
+        expect(emittedEvents).toHaveLength(0);
+      });
+
+      it("should still emit crashed for the same exit when no stop was requested", () => {
+        handler.registerPipelineItem(
+          createPipelineItem({ name: "backend", type: "service" }),
+        );
+        const emittedEvents: ClierEvent[] = [];
+        handler.on("backend:crashed", (event) => emittedEvents.push(event));
+
+        handler.handleEvent(exitEvent(false));
+
+        expect(emittedEvents).toHaveLength(1);
+        expect(emittedEvents[0].name).toBe("backend:crashed");
+      });
+    });
   });
 
   describe("default event emission behavior", () => {

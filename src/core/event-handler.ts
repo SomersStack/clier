@@ -8,7 +8,8 @@
  * - Exit code 0 for tasks → emit `${name}:success`
  * - Pattern match on stdout → emit custom events (ALL matches)
  * - stderr (if on_stderr: true) → emit `${name}:error`
- * - Process crash (if on_crash: true) → emit `${name}:crashed`
+ * - Process crash (if on_crash: true) → emit `${name}:crashed`. A process that a
+ *   stop ended did not crash, whatever its exit code.
  */
 
 import EventEmitter from "events";
@@ -323,6 +324,14 @@ export class EventHandler {
       exitCode = isNaN(parsed) ? 1 : parsed; // Default to 1 (error) if unparseable
     }
 
+    // A process that a stop ended did not crash. Its exit code cannot say so: it
+    // has none on macOS and Linux, where a signal ends it, and 1 on Windows, where
+    // taskkill /F does.
+    const stopRequested =
+      typeof event.data === "object" &&
+      event.data !== null &&
+      (event.data as { stopRequested?: unknown }).stopRequested === true;
+
     // Check if success_filter is configured — if so, it overrides exit code
     if (item.success_filter) {
       const exitData =
@@ -345,6 +354,8 @@ export class EventHandler {
           `${item.type === "task" ? "Task" : "Service"} ${item.name} matched success_filter pattern`,
         );
         this.emit(`${item.name}:success`, successEvent);
+      } else if (stopRequested) {
+        logger.info(`Process ${item.name} stopped`);
       } else {
         if (item.events?.on_crash ?? true) {
           const crashEvent: ClierEvent = {
@@ -384,6 +395,11 @@ export class EventHandler {
         `${item.type === "task" ? "Task" : "Service"} ${item.name} completed successfully`,
       );
       this.emit(`${item.name}:success`, successEvent);
+      return;
+    }
+
+    if (exitCode !== 0 && stopRequested) {
+      logger.info(`Process ${item.name} stopped`);
       return;
     }
 

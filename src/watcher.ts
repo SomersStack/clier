@@ -555,10 +555,13 @@ export class Watcher {
       // Resolve instance name to base name for config lookups
       const baseName = EventHandler.baseName(event.processName);
 
-      // Track crashes for circuit breaker (aggregate by base name)
-      const exitData = event.data as { code?: number | null } | undefined;
+      // Track crashes for circuit breaker (aggregate by base name). A process
+      // that a stop ended did not crash, though on Windows it exits 1.
+      const exitData = event.data as
+        | { code?: number | null; stopRequested?: boolean }
+        | undefined;
       const exitCode = exitData?.code ?? null;
-      if (exitCode !== null && exitCode !== 0) {
+      if (exitCode !== null && exitCode !== 0 && !exitData?.stopRequested) {
         this.recordProcessCrash(baseName);
       }
 
