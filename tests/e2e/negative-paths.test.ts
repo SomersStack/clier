@@ -1,14 +1,29 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { Watcher } from "../../src/watcher.js";
 import fs from "fs/promises";
+import os from "os";
 import path from "path";
+
+/**
+ * How long to wait for processes to start, print or exit. Starting one takes far
+ * longer on Windows, through Git's bash, and longer still while the rest of the
+ * suite runs beside this file, so a fixed wait that suffices on macOS and Linux
+ * does not.
+ */
+const SETTLE = { timeout: 20000, interval: 50 };
 
 describe("E2E: Negative Paths", () => {
   let watcher: Watcher;
   let configPath: string;
 
+  /** Whether the watcher has seen the process exit */
+  const exited = (name: string) =>
+    (watcher.getEventHandler()?.getEventHistory() ?? []).some(
+      (e) => e.processName === name && e.name === "process:exit",
+    );
+
   beforeEach(async () => {
-    configPath = path.join("/tmp", `clier-test-neg-${Date.now()}.json`);
+    configPath = path.join(os.tmpdir(), `clier-test-neg-${Date.now()}.json`);
   });
 
   afterEach(async () => {
@@ -56,11 +71,14 @@ describe("E2E: Negative Paths", () => {
       await watcher.start(configPath, undefined, { detached: false });
 
       // Wait for the process to attempt to start and fail
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      // The process should not be running
-      expect(watcher.getProcessManager()?.isRunning("bad-command")).toBe(false);
-    }, 3000);
+      await vi.waitFor(() => {
+        expect(exited("bad-command")).toBe(true);
+        // The process should not be running
+        expect(watcher.getProcessManager()?.isRunning("bad-command")).toBe(
+          false,
+        );
+      }, SETTLE);
+    }, 30000);
 
     it("should not block other pipeline steps when a command fails to spawn", async () => {
       const config = {
@@ -96,18 +114,18 @@ describe("E2E: Negative Paths", () => {
       watcher = new Watcher();
       await watcher.start(configPath, undefined, { detached: false });
 
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
       // Healthy task should still have run
-      const history = watcher.getEventHandler()?.getEventHistory() ?? [];
-      const healthyEvents = history.filter(
-        (e) => e.processName === "healthy" && e.type === "stdout",
-      );
-      expect(healthyEvents.length).toBeGreaterThan(0);
-      expect(
-        healthyEvents.some((e) => String(e.data).includes("HEALTHY_OK")),
-      ).toBe(true);
-    }, 3000);
+      await vi.waitFor(() => {
+        const history = watcher.getEventHandler()?.getEventHistory() ?? [];
+        const healthyEvents = history.filter(
+          (e) => e.processName === "healthy" && e.type === "stdout",
+        );
+        expect(healthyEvents.length).toBeGreaterThan(0);
+        expect(
+          healthyEvents.some((e) => String(e.data).includes("HEALTHY_OK")),
+        ).toBe(true);
+      }, SETTLE);
+    }, 30000);
 
     it("should continue pipeline when continue_on_failure is true and spawn fails", async () => {
       const config = {
@@ -145,13 +163,14 @@ describe("E2E: Negative Paths", () => {
       watcher = new Watcher();
       await watcher.start(configPath, undefined, { detached: false });
 
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      // The failing-spawn process should not be running
-      expect(watcher.getProcessManager()?.isRunning("failing-spawn")).toBe(
-        false,
-      );
-    }, 3000);
+      // The failing-spawn process should have exited, and not be running
+      await vi.waitFor(() => {
+        expect(exited("failing-spawn")).toBe(true);
+        expect(watcher.getProcessManager()?.isRunning("failing-spawn")).toBe(
+          false,
+        );
+      }, SETTLE);
+    }, 30000);
   });
 
   describe("Config corruption at runtime", () => {
@@ -180,10 +199,12 @@ describe("E2E: Negative Paths", () => {
       watcher = new Watcher();
       await watcher.start(configPath, undefined, { detached: false });
 
-      await new Promise((resolve) => setTimeout(resolve, 300));
-
       // Verify service is running
-      expect(watcher.getProcessManager()?.isRunning("long-running")).toBe(true);
+      await vi.waitFor(() => {
+        expect(watcher.getProcessManager()?.isRunning("long-running")).toBe(
+          true,
+        );
+      }, SETTLE);
 
       // Delete the config file
       await fs.unlink(configPath);
@@ -193,7 +214,7 @@ describe("E2E: Negative Paths", () => {
       await expect(
         newWatcher.start(configPath, undefined, { detached: false }),
       ).rejects.toThrow();
-    }, 5000);
+    }, 30000);
 
     it("should handle corrupted config file during reload attempt", async () => {
       const config = {
@@ -306,19 +327,27 @@ describe("E2E: Negative Paths", () => {
       watcher = new Watcher();
       await watcher.start(configPath, undefined, { detached: false });
 
-      // Wait for multiple crash/restart cycles
-      await new Promise((resolve) => setTimeout(resolve, 2000));
+      // Wait for crash/restart cycles until the circuit breaker stops them
+      await vi.waitFor(() => {
+        // After exceeding retries, the process should no longer be running, nor
+        // wait to restart
+        expect(watcher.getProcessManager()?.isRunning("crash-loop")).toBe(
+          false,
+        );
+        expect(
+          watcher
+            .getProcessManager()
+            ?.isAnyInstanceRestartPending("crash-loop"),
+        ).toBe(false);
 
-      // After exceeding retries, the process should no longer be running
-      expect(watcher.getProcessManager()?.isRunning("crash-loop")).toBe(false);
-
-      // Verify crash events were recorded
-      const history = watcher.getEventHandler()?.getEventHistory() ?? [];
-      const exitEvents = history.filter(
-        (e) => e.processName === "crash-loop" && e.name === "process:exit",
-      );
-      expect(exitEvents.length).toBeGreaterThan(0);
-    }, 5000);
+        // Verify crash events were recorded
+        const history = watcher.getEventHandler()?.getEventHistory() ?? [];
+        const exitEvents = history.filter(
+          (e) => e.processName === "crash-loop" && e.name === "process:exit",
+        );
+        expect(exitEvents.length).toBeGreaterThan(0);
+      }, SETTLE);
+    }, 30000);
 
     it("should not affect healthy services when one service crash-loops", async () => {
       const config = {
@@ -360,18 +389,23 @@ describe("E2E: Negative Paths", () => {
       watcher = new Watcher();
       await watcher.start(configPath, undefined, { detached: false });
 
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-
       // Unstable service should be stopped after crash-looping
-      expect(watcher.getProcessManager()?.isRunning("unstable-service")).toBe(
-        false,
-      );
+      await vi.waitFor(() => {
+        expect(
+          watcher
+            .getProcessManager()
+            ?.isAnyInstanceRestartPending("unstable-service"),
+        ).toBe(false);
+        expect(watcher.getProcessManager()?.isRunning("unstable-service")).toBe(
+          false,
+        );
 
-      // Stable service should still be running
-      expect(watcher.getProcessManager()?.isRunning("stable-service")).toBe(
-        true,
-      );
-    }, 5000);
+        // Stable service should still be running
+        expect(watcher.getProcessManager()?.isRunning("stable-service")).toBe(
+          true,
+        );
+      }, SETTLE);
+    }, 30000);
   });
 
   describe("Process exit codes", () => {
@@ -401,18 +435,18 @@ describe("E2E: Negative Paths", () => {
       watcher = new Watcher();
       await watcher.start(configPath, undefined, { detached: false });
 
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await vi.waitFor(() => {
+        // Process should not be running
+        expect(watcher.getProcessManager()?.isRunning("exit-42")).toBe(false);
 
-      // Process should not be running
-      expect(watcher.getProcessManager()?.isRunning("exit-42")).toBe(false);
-
-      // Should have exit event in history
-      const history = watcher.getEventHandler()?.getEventHistory() ?? [];
-      const exitEvents = history.filter(
-        (e) => e.processName === "exit-42" && e.name === "process:exit",
-      );
-      expect(exitEvents.length).toBeGreaterThan(0);
-    }, 3000);
+        // Should have exit event in history
+        const history = watcher.getEventHandler()?.getEventHistory() ?? [];
+        const exitEvents = history.filter(
+          (e) => e.processName === "exit-42" && e.name === "process:exit",
+        );
+        expect(exitEvents.length).toBeGreaterThan(0);
+      }, SETTLE);
+    }, 30000);
 
     it("should emit stderr events when process writes to stderr", async () => {
       const config = {
@@ -441,18 +475,18 @@ describe("E2E: Negative Paths", () => {
       watcher = new Watcher();
       await watcher.start(configPath, undefined, { detached: false });
 
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
       // Should have captured stderr output
-      const history = watcher.getEventHandler()?.getEventHistory() ?? [];
-      const stderrEvents = history.filter(
-        (e) => e.processName === "stderr-writer" && e.type === "stderr",
-      );
-      expect(stderrEvents.length).toBeGreaterThan(0);
-      expect(
-        stderrEvents.some((e) => String(e.data).includes("ERROR_OUTPUT")),
-      ).toBe(true);
-    }, 3000);
+      await vi.waitFor(() => {
+        const history = watcher.getEventHandler()?.getEventHistory() ?? [];
+        const stderrEvents = history.filter(
+          (e) => e.processName === "stderr-writer" && e.type === "stderr",
+        );
+        expect(stderrEvents.length).toBeGreaterThan(0);
+        expect(
+          stderrEvents.some((e) => String(e.data).includes("ERROR_OUTPUT")),
+        ).toBe(true);
+      }, SETTLE);
+    }, 30000);
   });
 
   describe("Watcher lifecycle errors", () => {
@@ -553,10 +587,11 @@ describe("E2E: Negative Paths", () => {
       watcher = new Watcher();
       await watcher.start(configPath, undefined, { detached: false });
 
-      await new Promise((resolve) => setTimeout(resolve, 300));
-
-      expect(watcher.getProcessManager()?.isRunning("instant")).toBe(false);
-    }, 3000);
+      await vi.waitFor(() => {
+        expect(exited("instant")).toBe(true);
+        expect(watcher.getProcessManager()?.isRunning("instant")).toBe(false);
+      }, SETTLE);
+    }, 30000);
 
     it("should handle process that produces no output before exiting", async () => {
       const config = {
@@ -583,10 +618,11 @@ describe("E2E: Negative Paths", () => {
       watcher = new Watcher();
       await watcher.start(configPath, undefined, { detached: false });
 
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      // Should not be running
-      expect(watcher.getProcessManager()?.isRunning("silent")).toBe(false);
+      // Should have exited, and not be running
+      await vi.waitFor(() => {
+        expect(exited("silent")).toBe(true);
+        expect(watcher.getProcessManager()?.isRunning("silent")).toBe(false);
+      }, SETTLE);
 
       // Should not have emitted any stdout events for this process
       const history = watcher.getEventHandler()?.getEventHistory() ?? [];
@@ -594,6 +630,6 @@ describe("E2E: Negative Paths", () => {
         (e) => e.processName === "silent" && e.type === "stdout",
       );
       expect(stdoutEvents).toHaveLength(0);
-    }, 3000);
+    }, 30000);
   });
 });

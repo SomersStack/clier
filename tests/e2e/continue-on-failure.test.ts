@@ -1,14 +1,23 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { Watcher } from "../../src/watcher.js";
 import fs from "fs/promises";
+import os from "os";
 import path from "path";
+
+/**
+ * How long to wait for processes to start, print or exit. Starting one takes far
+ * longer on Windows, through Git's bash, and longer still while the rest of the
+ * suite runs beside this file, so a fixed wait that suffices on macOS and Linux
+ * does not.
+ */
+const SETTLE = { timeout: 20000, interval: 50 };
 
 describe("E2E: Continue on Failure", () => {
   let watcher: Watcher;
   let configPath: string;
 
   beforeEach(async () => {
-    configPath = path.join("/tmp", `clier-test-cof-${Date.now()}.json`);
+    configPath = path.join(os.tmpdir(), `clier-test-cof-${Date.now()}.json`);
   });
 
   afterEach(async () => {
@@ -66,7 +75,12 @@ describe("E2E: Continue on Failure", () => {
     watcher = new Watcher();
     await watcher.start(configPath, undefined, { detached: false });
 
-    // Wait for execution
+    // Wait until failing-task has run, then give dependent-task the time to
+    // start that a wrong trigger would need
+    await vi.waitFor(() => {
+      const history = watcher.getEventHandler()?.getEventHistory() ?? [];
+      expect(history.some((e) => e.processName === "failing-task")).toBe(true);
+    }, SETTLE);
     await new Promise((resolve) => setTimeout(resolve, 500));
 
     // Verify failing-task ran (its stdout appears in history)
@@ -81,7 +95,7 @@ describe("E2E: Continue on Failure", () => {
       (e) => e.processName === "dependent-task",
     );
     expect(dependentEvents).toHaveLength(0);
-  }, 3000);
+  }, 30000);
 
   it("should allow dependent tasks when continue_on_failure is true", async () => {
     const config = {
@@ -122,19 +136,19 @@ describe("E2E: Continue on Failure", () => {
     watcher = new Watcher();
     await watcher.start(configPath, undefined, { detached: false });
 
-    // Wait for execution (needs enough time for failure + event + process spawn under load)
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-
-    // Verify resilient-task ran (triggered by task:failure event)
-    const history = watcher.getEventHandler()?.getEventHistory() ?? [];
-    const resilientEvents = history.filter(
-      (e) => e.processName === "resilient-task" && e.type === "stdout",
-    );
-    expect(resilientEvents.length).toBeGreaterThan(0);
-    expect(
-      resilientEvents.some((e) => String(e.data).includes("RESILIENT_RAN")),
-    ).toBe(true);
-  }, 10000);
+    // Wait for the failure, its event and the spawn of resilient-task
+    await vi.waitFor(() => {
+      // Verify resilient-task ran (triggered by task:failure event)
+      const history = watcher.getEventHandler()?.getEventHistory() ?? [];
+      const resilientEvents = history.filter(
+        (e) => e.processName === "resilient-task" && e.type === "stdout",
+      );
+      expect(resilientEvents.length).toBeGreaterThan(0);
+      expect(
+        resilientEvents.some((e) => String(e.data).includes("RESILIENT_RAN")),
+      ).toBe(true);
+    }, SETTLE);
+  }, 30000);
 
   it("should emit failure events even in strict mode", async () => {
     const config = {
@@ -172,25 +186,25 @@ describe("E2E: Continue on Failure", () => {
     watcher = new Watcher();
     await watcher.start(configPath, undefined, { detached: false });
 
-    // Wait for execution
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    // Wait for the failure and the cleanup it triggers
+    await vi.waitFor(() => {
+      // Verify strict-failing task ran and produced stdout
+      const history = watcher.getEventHandler()?.getEventHistory() ?? [];
+      const failingEvents = history.filter(
+        (e) => e.processName === "strict-failing" && e.type === "stdout",
+      );
+      expect(failingEvents.length).toBeGreaterThan(0);
 
-    // Verify strict-failing task ran and produced stdout
-    const history = watcher.getEventHandler()?.getEventHistory() ?? [];
-    const failingEvents = history.filter(
-      (e) => e.processName === "strict-failing" && e.type === "stdout",
-    );
-    expect(failingEvents.length).toBeGreaterThan(0);
-
-    // Verify cleanup-handler ran (triggered by error:detected event from stdout pattern)
-    const cleanupEvents = history.filter(
-      (e) => e.processName === "cleanup-handler" && e.type === "stdout",
-    );
-    expect(cleanupEvents.length).toBeGreaterThan(0);
-    expect(
-      cleanupEvents.some((e) => String(e.data).includes("CLEANUP_DONE")),
-    ).toBe(true);
-  }, 3000);
+      // Verify cleanup-handler ran (triggered by error:detected event from stdout pattern)
+      const cleanupEvents = history.filter(
+        (e) => e.processName === "cleanup-handler" && e.type === "stdout",
+      );
+      expect(cleanupEvents.length).toBeGreaterThan(0);
+      expect(
+        cleanupEvents.some((e) => String(e.data).includes("CLEANUP_DONE")),
+      ).toBe(true);
+    }, SETTLE);
+  }, 30000);
 
   it("should demonstrate graceful degradation with continue_on_failure", async () => {
     const config = {
@@ -230,8 +244,19 @@ describe("E2E: Continue on Failure", () => {
     watcher = new Watcher();
     await watcher.start(configPath, undefined, { detached: false });
 
-    // Wait for execution (debounce + process spawn time)
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    // Wait until optional-cache has failed, then give main-app the time to
+    // start that a wrong trigger would need
+    await vi.waitFor(() => {
+      const history = watcher.getEventHandler()?.getEventHistory() ?? [];
+      expect(
+        history.some(
+          (e) =>
+            e.processName === "optional-cache" &&
+            String(e.data).includes("CACHE_FAILED"),
+        ),
+      ).toBe(true);
+    }, SETTLE);
+    await new Promise((resolve) => setTimeout(resolve, 500));
 
     // Verify optional-cache ran and produced CACHE_FAILED output
     const history = watcher.getEventHandler()?.getEventHistory() ?? [];
@@ -248,5 +273,5 @@ describe("E2E: Continue on Failure", () => {
     const appEvents = history.filter((e) => e.processName === "main-app");
     expect(appEvents).toHaveLength(0);
     expect(watcher.getProcessManager()?.isRunning("main-app")).toBe(false);
-  }, 5000);
+  }, 30000);
 });

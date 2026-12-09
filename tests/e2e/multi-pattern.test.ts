@@ -1,14 +1,23 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { Watcher } from "../../src/watcher.js";
 import fs from "fs/promises";
+import os from "os";
 import path from "path";
+
+/**
+ * How long to wait for processes to start, print or exit. Starting one takes far
+ * longer on Windows, through Git's bash, and longer still while the rest of the
+ * suite runs beside this file, so a fixed wait that suffices on macOS and Linux
+ * does not.
+ */
+const SETTLE = { timeout: 20000, interval: 50 };
 
 describe("E2E: Multi-Pattern Event Matching", () => {
   let watcher: Watcher;
   let configPath: string;
 
   beforeEach(async () => {
-    configPath = path.join("/tmp", `clier-test-mp-${Date.now()}.json`);
+    configPath = path.join(os.tmpdir(), `clier-test-mp-${Date.now()}.json`);
   });
 
   afterEach(async () => {
@@ -83,30 +92,30 @@ describe("E2E: Multi-Pattern Event Matching", () => {
     watcher = new Watcher();
     await watcher.start(configPath, undefined, { detached: false });
 
-    // Wait for all handlers to run (needs enough time for debounce + process spawn under load)
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    // Wait for all handlers to run
+    await vi.waitFor(() => {
+      // Verify the multi-output process produced stdout
+      const history = watcher.getEventHandler()?.getEventHistory() ?? [];
+      const sourceEvents = history.filter(
+        (e) => e.processName === "multi-output" && e.type === "stdout",
+      );
+      expect(sourceEvents.length).toBeGreaterThan(0);
 
-    // Verify the multi-output process produced stdout
-    const history = watcher.getEventHandler()?.getEventHistory() ?? [];
-    const sourceEvents = history.filter(
-      (e) => e.processName === "multi-output" && e.type === "stdout",
-    );
-    expect(sourceEvents.length).toBeGreaterThan(0);
-
-    // Verify all 3 handler tasks were triggered (proving all 3 patterns matched)
-    const infoHandlerEvents = history.filter(
-      (e) => e.processName === "info-handler" && e.type === "stdout",
-    );
-    const startupHandlerEvents = history.filter(
-      (e) => e.processName === "startup-handler" && e.type === "stdout",
-    );
-    const initHandlerEvents = history.filter(
-      (e) => e.processName === "init-handler" && e.type === "stdout",
-    );
-    expect(infoHandlerEvents.length).toBeGreaterThan(0);
-    expect(startupHandlerEvents.length).toBeGreaterThan(0);
-    expect(initHandlerEvents.length).toBeGreaterThan(0);
-  }, 10000);
+      // Verify all 3 handler tasks were triggered (proving all 3 patterns matched)
+      const infoHandlerEvents = history.filter(
+        (e) => e.processName === "info-handler" && e.type === "stdout",
+      );
+      const startupHandlerEvents = history.filter(
+        (e) => e.processName === "startup-handler" && e.type === "stdout",
+      );
+      const initHandlerEvents = history.filter(
+        (e) => e.processName === "init-handler" && e.type === "stdout",
+      );
+      expect(infoHandlerEvents.length).toBeGreaterThan(0);
+      expect(startupHandlerEvents.length).toBeGreaterThan(0);
+      expect(initHandlerEvents.length).toBeGreaterThan(0);
+    }, SETTLE);
+  }, 30000);
 
   it("should handle multiple patterns across multiple output lines", async () => {
     const script = `
@@ -182,23 +191,23 @@ describe("E2E: Multi-Pattern Event Matching", () => {
     watcher = new Watcher();
     await watcher.start(configPath, undefined, { detached: false });
 
-    // Wait for all handlers (needs enough time for debounce + process spawn under load)
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    // Wait for all handlers
+    await vi.waitFor(() => {
+      // Verify the logger process produced multiple stdout lines
+      const history = watcher.getEventHandler()?.getEventHistory() ?? [];
+      const loggerEvents = history.filter(
+        (e) => e.processName === "logger" && e.type === "stdout",
+      );
+      expect(loggerEvents.length).toBeGreaterThanOrEqual(4);
 
-    // Verify the logger process produced multiple stdout lines
-    const history = watcher.getEventHandler()?.getEventHistory() ?? [];
-    const loggerEvents = history.filter(
-      (e) => e.processName === "logger" && e.type === "stdout",
-    );
-    expect(loggerEvents.length).toBeGreaterThanOrEqual(4);
-
-    // Verify all counter/handler tasks were triggered
-    const processNames = history.map((e) => e.processName);
-    expect(processNames).toContain("info-counter");
-    expect(processNames).toContain("warn-counter");
-    expect(processNames).toContain("error-counter");
-    expect(processNames).toContain("completion");
-  }, 10000);
+      // Verify all counter/handler tasks were triggered
+      const processNames = history.map((e) => e.processName);
+      expect(processNames).toContain("info-counter");
+      expect(processNames).toContain("warn-counter");
+      expect(processNames).toContain("error-counter");
+      expect(processNames).toContain("completion");
+    }, SETTLE);
+  }, 30000);
 
   it("should trigger multiple handlers from different patterns", async () => {
     const config = {
@@ -265,25 +274,25 @@ describe("E2E: Multi-Pattern Event Matching", () => {
     watcher = new Watcher();
     await watcher.start(configPath, undefined, { detached: false });
 
-    // Wait for fanout (needs enough time for debounce + process spawn under load)
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    // Wait for the fanout
+    await vi.waitFor(() => {
+      // Verify the source process produced stdout with all 3 event markers
+      const history = watcher.getEventHandler()?.getEventHistory() ?? [];
+      const sourceEvents = history.filter(
+        (e) => e.processName === "source" && e.type === "stdout",
+      );
+      expect(sourceEvents.length).toBeGreaterThan(0);
 
-    // Verify the source process produced stdout with all 3 event markers
-    const history = watcher.getEventHandler()?.getEventHistory() ?? [];
-    const sourceEvents = history.filter(
-      (e) => e.processName === "source" && e.type === "stdout",
-    );
-    expect(sourceEvents.length).toBeGreaterThan(0);
+      // Verify all handlers were triggered
+      const processNames = history.map((e) => e.processName);
+      expect(processNames).toContain("handler-a");
+      expect(processNames).toContain("handler-b");
+      expect(processNames).toContain("handler-c");
 
-    // Verify all handlers were triggered
-    const processNames = history.map((e) => e.processName);
-    expect(processNames).toContain("handler-a");
-    expect(processNames).toContain("handler-b");
-    expect(processNames).toContain("handler-c");
-
-    // Verify aggregator ran (triggered by all 3 events)
-    expect(processNames).toContain("aggregator");
-  }, 10000);
+      // Verify aggregator ran (triggered by all 3 events)
+      expect(processNames).toContain("aggregator");
+    }, SETTLE);
+  }, 30000);
 
   it("should only emit events for patterns that match", async () => {
     const config = {
@@ -341,8 +350,13 @@ describe("E2E: Multi-Pattern Event Matching", () => {
     watcher = new Watcher();
     await watcher.start(configPath, undefined, { detached: false });
 
-    // Wait for execution (needs enough time for debounce + process spawn under load)
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    // Wait until info-only has run, then give warn-only and error-only the
+    // time to start that a wrong match would need
+    await vi.waitFor(() => {
+      const history = watcher.getEventHandler()?.getEventHistory() ?? [];
+      expect(history.map((e) => e.processName)).toContain("info-only");
+    }, SETTLE);
+    await new Promise((resolve) => setTimeout(resolve, 500));
 
     // Verify selective process produced stdout
     const history = watcher.getEventHandler()?.getEventHistory() ?? [];
@@ -358,5 +372,5 @@ describe("E2E: Multi-Pattern Event Matching", () => {
     // Verify warn-only and error-only tasks did NOT run (patterns didn't match)
     expect(processNames).not.toContain("warn-only");
     expect(processNames).not.toContain("error-only");
-  }, 10000);
+  }, 30000);
 });

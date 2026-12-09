@@ -1,14 +1,23 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { Watcher } from "../../src/watcher.js";
 import fs from "fs/promises";
+import os from "os";
 import path from "path";
+
+/**
+ * How long to wait for processes to start, print or exit. Starting one takes far
+ * longer on Windows, through Git's bash, and longer still while the rest of the
+ * suite runs beside this file, so a fixed wait that suffices on macOS and Linux
+ * does not.
+ */
+const SETTLE = { timeout: 20000, interval: 50 };
 
 describe("E2E: Circuit Breaker", () => {
   let watcher: Watcher;
   let configPath: string;
 
   beforeEach(async () => {
-    configPath = path.join("/tmp", `clier-test-cb-${Date.now()}.json`);
+    configPath = path.join(os.tmpdir(), `clier-test-cb-${Date.now()}.json`);
   });
 
   afterEach(async () => {
@@ -69,13 +78,18 @@ describe("E2E: Circuit Breaker", () => {
     watcher = new Watcher();
     await watcher.start(configPath, undefined, { detached: false });
 
-    // Wait for crashes and circuit breaker to trigger
-    // The crasher service will auto-restart until max retries
-    await new Promise((resolve) => setTimeout(resolve, 4000));
+    // Wait for crashes and the circuit breaker to trigger: without it, the
+    // crasher would restart until max retries
+    await vi.waitFor(() => {
+      // Stopped for good: not waiting to restart either
+      expect(
+        watcher.getProcessManager()?.isAnyInstanceRestartPending("crasher"),
+      ).toBe(false);
 
-    // Verify the crasher process is no longer running
-    expect(watcher.getProcessManager()?.isRunning("crasher")).toBe(false);
-  }, 10000);
+      // Verify the crasher process is no longer running
+      expect(watcher.getProcessManager()?.isRunning("crasher")).toBe(false);
+    }, SETTLE);
+  }, 30000);
 
   it("should emit circuit-breaker:triggered event", async () => {
     const config = {
@@ -118,19 +132,24 @@ describe("E2E: Circuit Breaker", () => {
     watcher = new Watcher();
     await watcher.start(configPath, undefined, { detached: false });
 
-    // Wait for circuit breaker
-    await new Promise((resolve) => setTimeout(resolve, 4000));
+    // Wait for the circuit breaker
+    await vi.waitFor(() => {
+      // Stopped for good: not waiting to restart either
+      expect(
+        watcher.getProcessManager()?.isAnyInstanceRestartPending("unstable"),
+      ).toBe(false);
 
-    // Verify the unstable process is no longer running after repeated crashes
-    expect(watcher.getProcessManager()?.isRunning("unstable")).toBe(false);
+      // Verify the unstable process is no longer running after repeated crashes
+      expect(watcher.getProcessManager()?.isRunning("unstable")).toBe(false);
 
-    // Verify the unstable process crashed (its exit events are in history)
-    const history = watcher.getEventHandler()?.getEventHistory() ?? [];
-    const unstableExits = history.filter(
-      (e) => e.processName === "unstable" && e.name === "process:exit",
-    );
-    expect(unstableExits.length).toBeGreaterThan(0);
-  }, 10000);
+      // Verify the unstable process crashed (its exit events are in history)
+      const history = watcher.getEventHandler()?.getEventHistory() ?? [];
+      const unstableExits = history.filter(
+        (e) => e.processName === "unstable" && e.name === "process:exit",
+      );
+      expect(unstableExits.length).toBeGreaterThan(0);
+    }, SETTLE);
+  }, 30000);
 
   it("should stop offending process when circuit opens", async () => {
     const config = {
@@ -164,17 +183,24 @@ describe("E2E: Circuit Breaker", () => {
     watcher = new Watcher();
     await watcher.start(configPath, undefined, { detached: false });
 
-    // Wait for crashes
-    await new Promise((resolve) => setTimeout(resolve, 4000));
+    // Wait for crashes and the circuit breaker
+    await vi.waitFor(() => {
+      // Stopped for good: not waiting to restart either
+      expect(
+        watcher
+          .getProcessManager()
+          ?.isAnyInstanceRestartPending("problem-service"),
+      ).toBe(false);
 
-    // Verify problem-service is no longer running
-    expect(watcher.getProcessManager()?.isRunning("problem-service")).toBe(
-      false,
-    );
+      // Verify problem-service is no longer running
+      expect(watcher.getProcessManager()?.isRunning("problem-service")).toBe(
+        false,
+      );
 
-    // Verify its status reflects it was stopped or crashed
-    const status = watcher.getProcessManager()?.getStatus("problem-service");
-    expect(status).toBeDefined();
-    expect(status!.status).not.toBe("running");
-  }, 10000);
+      // Verify its status reflects it was stopped or crashed
+      const status = watcher.getProcessManager()?.getStatus("problem-service");
+      expect(status).toBeDefined();
+      expect(status!.status).not.toBe("running");
+    }, SETTLE);
+  }, 30000);
 });

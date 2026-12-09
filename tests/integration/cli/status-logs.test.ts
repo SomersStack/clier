@@ -5,7 +5,7 @@
  * real Watcher + DaemonServer + DaemonClient IPC communication.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, writeFile, rm, mkdir } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
@@ -13,6 +13,14 @@ import { Watcher } from "../../../src/watcher.js";
 import { DaemonServer } from "../../../src/daemon/server.js";
 import { DaemonClient } from "../../../src/daemon/client.js";
 import { daemonSocketPath } from "../../../src/daemon/utils.js";
+
+/**
+ * How long to wait for processes to start, print or exit. Starting one takes far
+ * longer on Windows, through Git's bash, and longer still while the rest of the
+ * suite runs beside this file, so a fixed wait that suffices on macOS and Linux
+ * does not.
+ */
+const SETTLE = { timeout: 20000, interval: 50 };
 
 describe("status/logs integration", () => {
   let tempDir: string;
@@ -154,22 +162,22 @@ describe("status/logs integration", () => {
       });
 
       // Wait for task to complete and service to be running
-      await new Promise((r) => setTimeout(r, 500));
+      await vi.waitFor(async () => {
+        const processes = await client.request("process.list");
+        expect(processes.length).toBe(2);
 
-      const processes = await client.request("process.list");
-      expect(processes.length).toBe(2);
+        const service = processes.find((p: any) => p.name === "long-service");
+        const task = processes.find((p: any) => p.name === "quick-task");
 
-      const service = processes.find((p: any) => p.name === "long-service");
-      const task = processes.find((p: any) => p.name === "quick-task");
+        expect(service).toBeDefined();
+        expect(service.status).toBe("running");
+        expect(service.pid).toBeGreaterThan(0);
 
-      expect(service).toBeDefined();
-      expect(service.status).toBe("running");
-      expect(service.pid).toBeGreaterThan(0);
-
-      expect(task).toBeDefined();
-      // Task should have exited (status is "stopped" or "exited")
-      expect(task.status).not.toBe("running");
-    }, 10000);
+        expect(task).toBeDefined();
+        // Task should have exited (status is "stopped" or "exited")
+        expect(task.status).not.toBe("running");
+      }, SETTLE);
+    }, 30000);
 
     it("should return stage mappings", async () => {
       const stageMap = await client?.request?.("stages.map").catch(() => null);
@@ -223,28 +231,34 @@ describe("status/logs integration", () => {
       });
 
       // Wait for output to be captured
-      await new Promise((r) => setTimeout(r, 1000));
+      await vi.waitFor(async () => {
+        const logs = await client.request("logs.query", {
+          name: "logger-service",
+          lines: 50,
+        });
 
-      const logs = await client.request("logs.query", {
-        name: "logger-service",
-        lines: 50,
-      });
+        expect(logs.length).toBeGreaterThan(0);
 
-      expect(logs.length).toBeGreaterThan(0);
+        // Verify log entries have expected structure
+        for (const entry of logs) {
+          expect(entry).toHaveProperty("timestamp");
+          expect(entry).toHaveProperty("stream");
+          expect(entry).toHaveProperty("data");
+        }
 
-      // Verify log entries have expected structure
-      for (const entry of logs) {
-        expect(entry).toHaveProperty("timestamp");
-        expect(entry).toHaveProperty("stream");
-        expect(entry).toHaveProperty("data");
-      }
-
-      // Check that our specific output lines were captured
-      const logData = logs.map((e: any) => e.data);
-      expect(logData.some((d: string) => d.includes("LOG_LINE_1"))).toBe(true);
-      expect(logData.some((d: string) => d.includes("LOG_LINE_2"))).toBe(true);
-      expect(logData.some((d: string) => d.includes("LOG_LINE_3"))).toBe(true);
-    }, 10000);
+        // Check that our specific output lines were captured
+        const logData = logs.map((e: any) => e.data);
+        expect(logData.some((d: string) => d.includes("LOG_LINE_1"))).toBe(
+          true,
+        );
+        expect(logData.some((d: string) => d.includes("LOG_LINE_2"))).toBe(
+          true,
+        );
+        expect(logData.some((d: string) => d.includes("LOG_LINE_3"))).toBe(
+          true,
+        );
+      }, SETTLE);
+    }, 30000);
 
     it("should return empty logs for process with no output", async () => {
       await startDaemonStack({
@@ -319,22 +333,26 @@ describe("status/logs integration", () => {
         ],
       });
 
-      await new Promise((r) => setTimeout(r, 1000));
+      await vi.waitFor(async () => {
+        const logs = await client.request("logs.query", {
+          name: "error-producer",
+          lines: 50,
+        });
 
-      const logs = await client.request("logs.query", {
-        name: "error-producer",
-        lines: 50,
-      });
+        // Should have both stdout and stderr entries
+        const streams = logs.map((e: any) => e.stream);
+        expect(streams).toContain("stdout");
+        expect(streams).toContain("stderr");
 
-      // Should have both stdout and stderr entries
-      const streams = logs.map((e: any) => e.stream);
-      expect(streams).toContain("stdout");
-      expect(streams).toContain("stderr");
-
-      const logData = logs.map((e: any) => e.data);
-      expect(logData.some((d: string) => d.includes("STDOUT_MSG"))).toBe(true);
-      expect(logData.some((d: string) => d.includes("STDERR_MSG"))).toBe(true);
-    }, 10000);
+        const logData = logs.map((e: any) => e.data);
+        expect(logData.some((d: string) => d.includes("STDOUT_MSG"))).toBe(
+          true,
+        );
+        expect(logData.some((d: string) => d.includes("STDERR_MSG"))).toBe(
+          true,
+        );
+      }, SETTLE);
+    }, 30000);
 
     it("should respect the lines limit", async () => {
       await startDaemonStack({
@@ -387,14 +405,14 @@ describe("status/logs integration", () => {
         ],
       });
 
-      await new Promise((r) => setTimeout(r, 500));
-
       // Verify logs exist
-      const logs = await client.request("logs.query", {
-        name: "clearable",
-        lines: 50,
-      });
-      expect(logs.length).toBeGreaterThan(0);
+      await vi.waitFor(async () => {
+        const logs = await client.request("logs.query", {
+          name: "clearable",
+          lines: 50,
+        });
+        expect(logs.length).toBeGreaterThan(0);
+      }, SETTLE);
 
       // Clear logs
       const clearResult = await client.request("logs.clear", {
@@ -402,7 +420,7 @@ describe("status/logs integration", () => {
       });
       expect(clearResult.success).toBe(true);
       expect(clearResult.cleared).toContain("clearable");
-    }, 10000);
+    }, 30000);
   });
 
   describe("event query integration", () => {
@@ -424,19 +442,19 @@ describe("status/logs integration", () => {
         ],
       });
 
-      await new Promise((r) => setTimeout(r, 500));
+      await vi.waitFor(async () => {
+        const events = await client.request("events.query", {
+          processName: "event-producer",
+          lines: 50,
+        });
 
-      const events = await client.request("events.query", {
-        processName: "event-producer",
-        lines: 50,
-      });
+        expect(events.length).toBeGreaterThan(0);
 
-      expect(events.length).toBeGreaterThan(0);
-
-      // Should have stdout events
-      const stdoutEvents = events.filter((e: any) => e.type === "stdout");
-      expect(stdoutEvents.length).toBeGreaterThan(0);
-    }, 10000);
+        // Should have stdout events
+        const stdoutEvents = events.filter((e: any) => e.type === "stdout");
+        expect(stdoutEvents.length).toBeGreaterThan(0);
+      }, SETTLE);
+    }, 30000);
 
     it("should filter events by type", async () => {
       await startDaemonStack({
@@ -518,13 +536,12 @@ describe("status/logs integration", () => {
       const result = await client.request("config.reload", { configPath });
       expect(result).toEqual({ success: true });
 
-      // Wait for reload to take effect
-      await new Promise((r) => setTimeout(r, 2000));
-
-      // Should now have the updated process
-      const processes = await client.request("process.list");
-      const names = processes.map((p: any) => p.name);
-      expect(names).toContain("updated-service");
+      // Should now have the updated process, once the reload takes effect
+      await vi.waitFor(async () => {
+        const processes = await client.request("process.list");
+        const names = processes.map((p: any) => p.name);
+        expect(names).toContain("updated-service");
+      }, SETTLE);
     }, 30000);
   });
 

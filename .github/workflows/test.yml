@@ -42,17 +42,7 @@ jobs:
         run: npm run format:check
 
       - name: Run tests
-        if: runner.os != 'Windows'
         run: npm run test:run
-
-      # Windows runs the unit and integration suites only
-      - name: Run unit tests
-        if: runner.os == 'Windows'
-        run: npm run test:unit
-
-      - name: Run integration tests
-        if: runner.os == 'Windows'
-        run: npm run test:integration
 
       - name: Build
         run: npm run build

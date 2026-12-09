@@ -8,7 +8,7 @@
  * 4. Process executes with resolved values
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { Orchestrator } from "../../src/core/orchestrator.js";
 import { ProcessManager } from "../../src/core/process-manager.js";
 import { EventHandler } from "../../src/core/event-handler.js";
@@ -61,6 +61,14 @@ function wireEventHandling(
     });
   }
 }
+
+/**
+ * How long to wait for processes to start, print or exit. Starting one takes far
+ * longer on Windows, through Git's bash, and longer still while the rest of the
+ * suite runs beside this file, so a fixed wait that suffices on macOS and Linux
+ * does not.
+ */
+const SETTLE = { timeout: 20000, interval: 50 };
 
 describe("Event Template Integration Tests", () => {
   let orchestrator: Orchestrator;
@@ -137,14 +145,14 @@ describe("Event Template Integration Tests", () => {
     await orchestrator.start();
 
     // Wait for producer to emit event and trigger consumer
-    await new Promise((resolve) => setTimeout(resolve, 300));
-
-    // Verify consumer was started with substituted template
-    expect(startedProcesses).toContain("producer");
-    expect(startedProcesses).toContain("consumer");
-    expect(consumerCommand).toBe(
-      "echo 'Triggered by producer with event producer:ready'",
-    );
+    await vi.waitFor(() => {
+      // Verify consumer was started with substituted template
+      expect(startedProcesses).toContain("producer");
+      expect(startedProcesses).toContain("consumer");
+      expect(consumerCommand).toBe(
+        "echo 'Triggered by producer with event producer:ready'",
+      );
+    }, SETTLE);
   });
 
   it("should substitute event templates in environment variables", async () => {
@@ -207,14 +215,14 @@ describe("Event Template Integration Tests", () => {
     await orchestrator.start();
 
     // Wait for backend to emit event and trigger frontend
-    await new Promise((resolve) => setTimeout(resolve, 300));
-
-    // Verify environment variables were substituted
-    expect(frontendEnv).toBeDefined();
-    expect(frontendEnv!.TRIGGER_SOURCE).toBe("backend");
-    expect(frontendEnv!.TRIGGER_EVENT).toBe("backend:ready");
-    expect(frontendEnv!.PROCESS_NAME).toBe("frontend");
-    expect(frontendEnv!.PROJECT).toBe("env-template-test");
+    await vi.waitFor(() => {
+      // Verify environment variables were substituted
+      expect(frontendEnv).toBeDefined();
+      expect(frontendEnv!.TRIGGER_SOURCE).toBe("backend");
+      expect(frontendEnv!.TRIGGER_EVENT).toBe("backend:ready");
+      expect(frontendEnv!.PROCESS_NAME).toBe("frontend");
+      expect(frontendEnv!.PROJECT).toBe("env-template-test");
+    }, SETTLE);
   });
 
   it("should NOT substitute templates when enable_event_templates is false", async () => {
@@ -267,10 +275,10 @@ describe("Event Template Integration Tests", () => {
     };
 
     await orchestrator.start();
-    await new Promise((resolve) => setTimeout(resolve, 300));
-
     // Templates should NOT be substituted
-    expect(consumerCommand).toBe("echo 'Source: {{event.source}}'");
+    await vi.waitFor(() => {
+      expect(consumerCommand).toBe("echo 'Source: {{event.source}}'");
+    }, SETTLE);
   });
 
   it("should handle multiple template variables in command", async () => {
@@ -324,14 +332,14 @@ describe("Event Template Integration Tests", () => {
     };
 
     await orchestrator.start();
-    await new Promise((resolve) => setTimeout(resolve, 300));
-
     // All templates should be substituted
-    expect(loggerCommand).toContain("Event=api:ready");
-    expect(loggerCommand).toContain("Source=api");
-    expect(loggerCommand).toContain("Process=logger");
-    expect(loggerCommand).toContain("Type=task");
-    expect(loggerCommand).toContain("Project=multi-template-test");
+    await vi.waitFor(() => {
+      expect(loggerCommand).toContain("Event=api:ready");
+      expect(loggerCommand).toContain("Source=api");
+      expect(loggerCommand).toContain("Process=logger");
+      expect(loggerCommand).toContain("Type=task");
+      expect(loggerCommand).toContain("Project=multi-template-test");
+    }, SETTLE);
   });
 
   it("should handle event timestamp templates", async () => {
@@ -384,9 +392,9 @@ describe("Event Template Integration Tests", () => {
     };
 
     await orchestrator.start();
-    await new Promise((resolve) => setTimeout(resolve, 300));
-
     // Timestamp should be substituted with a numeric value
-    expect(recorderCommand).toMatch(/Timestamp: \d+/);
+    await vi.waitFor(() => {
+      expect(recorderCommand).toMatch(/Timestamp: \d+/);
+    }, SETTLE);
   });
 });

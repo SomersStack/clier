@@ -1,11 +1,20 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { Watcher } from "../../src/watcher.js";
 import fs from "fs/promises";
+import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+/**
+ * How long to wait for processes to start, print or exit. Starting one takes far
+ * longer on Windows, through Git's bash, and longer still while the rest of the
+ * suite runs beside this file, so a fixed wait that suffices on macOS and Linux
+ * does not.
+ */
+const SETTLE = { timeout: 20000, interval: 50 };
 
 describe("E2E: Full Pipeline", () => {
   let watcher: Watcher;
@@ -13,7 +22,7 @@ describe("E2E: Full Pipeline", () => {
 
   beforeEach(async () => {
     // Create temporary config for testing
-    configPath = path.join("/tmp", `clier-test-${Date.now()}.json`);
+    configPath = path.join(os.tmpdir(), `clier-test-${Date.now()}.json`);
 
     const config = {
       project_name: "e2e-test-pipeline",
@@ -84,30 +93,30 @@ describe("E2E: Full Pipeline", () => {
     watcher = new Watcher();
     await watcher.start(configPath, undefined, { detached: false });
 
-    // Wait for pipeline to execute
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    // Wait for the pipeline to run
+    await vi.waitFor(() => {
+      // Verify step1 and step2 ran by checking their stdout events in history
+      const history = watcher.getEventHandler()?.getEventHistory() ?? [];
+      const step1Events = history.filter(
+        (e) => e.processName === "step1" && e.type === "stdout",
+      );
+      const step2Events = history.filter(
+        (e) => e.processName === "step2" && e.type === "stdout",
+      );
+      expect(step1Events.length).toBeGreaterThan(0);
+      expect(step2Events.length).toBeGreaterThan(0);
 
-    // Verify step1 and step2 ran by checking their stdout events in history
-    const history = watcher.getEventHandler()?.getEventHistory() ?? [];
-    const step1Events = history.filter(
-      (e) => e.processName === "step1" && e.type === "stdout",
-    );
-    const step2Events = history.filter(
-      (e) => e.processName === "step2" && e.type === "stdout",
-    );
-    expect(step1Events.length).toBeGreaterThan(0);
-    expect(step2Events.length).toBeGreaterThan(0);
+      // Verify step2 received its success output (proving it ran to completion)
+      expect(
+        step2Events.some((e) => String(e.data).includes("STEP2_SUCCESS")),
+      ).toBe(true);
 
-    // Verify step2 received its success output (proving it ran to completion)
-    expect(
-      step2Events.some((e) => String(e.data).includes("STEP2_SUCCESS")),
-    ).toBe(true);
-
-    // Verify the service started
-    const serviceStatus = watcher.getProcessManager()?.getStatus("service");
-    expect(serviceStatus).toBeDefined();
-    expect(serviceStatus!.status).toBe("running");
-  }, 5000);
+      // Verify the service started
+      const serviceStatus = watcher.getProcessManager()?.getStatus("service");
+      expect(serviceStatus).toBeDefined();
+      expect(serviceStatus!.status).toBe("running");
+    }, SETTLE);
+  }, 30000);
 
   it("should emit events in correct order", async () => {
     // Start watcher with detached: false to prevent orphan processes in tests
@@ -115,31 +124,33 @@ describe("E2E: Full Pipeline", () => {
 
     await watcher.start(configPath, undefined, { detached: false });
 
-    // Wait for pipeline
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    // Wait for the pipeline to run
+    await vi.waitFor(() => {
+      // Verify event ordering by checking stdout timestamps
+      const history = watcher.getEventHandler()?.getEventHistory() ?? [];
 
-    // Verify event ordering by checking stdout timestamps
-    const history = watcher.getEventHandler()?.getEventHistory() ?? [];
+      // Find the first stdout event from each process
+      const step1First = history.find(
+        (e) => e.processName === "step1" && e.type === "stdout",
+      );
+      const step2First = history.find(
+        (e) => e.processName === "step2" && e.type === "stdout",
+      );
+      const serviceFirst = history.find(
+        (e) => e.processName === "service" && e.type === "stdout",
+      );
 
-    // Find the first stdout event from each process
-    const step1First = history.find(
-      (e) => e.processName === "step1" && e.type === "stdout",
-    );
-    const step2First = history.find(
-      (e) => e.processName === "step2" && e.type === "stdout",
-    );
-    const serviceFirst = history.find(
-      (e) => e.processName === "service" && e.type === "stdout",
-    );
+      expect(step1First).toBeDefined();
+      expect(step2First).toBeDefined();
+      expect(serviceFirst).toBeDefined();
 
-    expect(step1First).toBeDefined();
-    expect(step2First).toBeDefined();
-    expect(serviceFirst).toBeDefined();
-
-    // Verify ordering: step1 before step2 before service
-    expect(step1First!.timestamp).toBeLessThanOrEqual(step2First!.timestamp);
-    expect(step2First!.timestamp).toBeLessThanOrEqual(serviceFirst!.timestamp);
-  }, 5000);
+      // Verify ordering: step1 before step2 before service
+      expect(step1First!.timestamp).toBeLessThanOrEqual(step2First!.timestamp);
+      expect(step2First!.timestamp).toBeLessThanOrEqual(
+        serviceFirst!.timestamp,
+      );
+    }, SETTLE);
+  }, 30000);
 
   it("should not start dependent processes before trigger", async () => {
     // Create a config where step2 depends on manual trigger
@@ -172,7 +183,7 @@ describe("E2E: Full Pipeline", () => {
     };
 
     const noTriggerPath = path.join(
-      "/tmp",
+      os.tmpdir(),
       `clier-test-notrigger-${Date.now()}.json`,
     );
     await fs.writeFile(noTriggerPath, JSON.stringify(noTriggerConfig, null, 2));
@@ -181,7 +192,12 @@ describe("E2E: Full Pipeline", () => {
       watcher = new Watcher();
       await watcher.start(noTriggerPath, undefined, { detached: false });
 
-      // Wait a bit
+      // Wait until independent has run, then give dependent the time to start
+      // that a wrong trigger would need
+      await vi.waitFor(() => {
+        const history = watcher.getEventHandler()?.getEventHistory() ?? [];
+        expect(history.some((e) => e.processName === "independent")).toBe(true);
+      }, SETTLE);
       await new Promise((resolve) => setTimeout(resolve, 500));
 
       // Verify independent process ran (its stdout events appear in history)
@@ -202,5 +218,5 @@ describe("E2E: Full Pipeline", () => {
     } finally {
       await fs.unlink(noTriggerPath).catch(() => {});
     }
-  }, 3000);
+  }, 30000);
 });
