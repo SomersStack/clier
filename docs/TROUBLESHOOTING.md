@@ -385,3 +385,20 @@ ulimit -n 65536
 chmod 770 .clier/
 chmod 660 .clier/daemon.sock
 ```
+
+### Windows
+
+**Service shell** -- Service commands run under the bash that comes with [Git for Windows](https://gitforwindows.org/), so `./scripts/start.sh`, `&&` and other POSIX syntax work as they do on macOS and Linux. Clier uses the first `bash.exe` on `PATH`, passing over the WSL launchers in `System32` and `WindowsApps`; failing that, the `bash.exe` of the Git whose `git.exe` is on `PATH`. To choose another bash, set `CLIER_SHELL` to its full path before the daemon starts (`clier restart` if it is running):
+
+```powershell
+$env:CLIER_SHELL = "C:\msys64\usr\bin\bash.exe"
+clier restart
+```
+
+With no bash found, commands run under `cmd.exe`, where POSIX syntax fails.
+
+**Daemon socket** -- The daemon listens on a named pipe, `\\.\pipe\clier-<hash>`, in place of `.clier/daemon.sock`. The hash comes from the project's path, ignoring case as Windows paths do, so each project directory has its own pipe and its own daemon. There is no socket file to delete: the pipe exists only while the daemon runs, so the stale-socket steps above do not apply.
+
+**Stopping is immediate** -- Windows has no SIGTERM: it cannot ask a console program to stop. `clier stop` therefore ends a service, and every process it started, with `taskkill /T /F` straight away. There is no grace period, and the service's own shutdown handlers do not run.
+
+**MSYS programs can outlive a stop** -- A stop reaches every process still linked to the service's shell in the Windows process tree. That includes every native program the command runs (`node`, `dotnet`, a Windows build of Python) and their children. It does not include an MSYS program (`sleep`, `tail -F`, `grep`: the Unix tools that come with Git for Windows) that bash runs from a script, in the background or in a pipeline, even through `exec`. Such a program is left with no living Windows parent for the stop to follow, so it keeps running until it exits by itself. A service whose whole command is one MSYS program, such as `tail -F app.log`, is stopped. To find what a stop left behind, run `ps` in Git Bash, and end a leftover with `kill <PID>`.

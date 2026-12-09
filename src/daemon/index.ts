@@ -8,8 +8,9 @@
 import { fork } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
+import { fileURLToPath } from "url";
 import { DaemonServer } from "./server.js";
-import { probeSocket } from "./utils.js";
+import { probeSocket, daemonSocketPath } from "./utils.js";
 import { Watcher } from "../watcher.js";
 import { createContextLogger } from "../utils/logger.js";
 
@@ -129,9 +130,13 @@ export class Daemon {
     const logFd = fs.openSync(logPath, "a");
 
     // Get the path to this module's compiled JS file
-    // We need to spawn the watcher-entry which will run in daemon mode
+    // We need to spawn the watcher-entry which will run in daemon mode.
+    // fileURLToPath, not URL.pathname: on Windows .pathname is "/D:/...", which
+    // resolves to "C:\D:\..." and the daemon dies with MODULE_NOT_FOUND; and
+    // everywhere it leaves percent-escapes in, so an install path containing a
+    // space ("%20") was never found either.
     const entryPoint = path.join(
-      path.dirname(new URL(import.meta.url).pathname),
+      path.dirname(fileURLToPath(import.meta.url)),
       "../watcher-entry.js",
     );
 
@@ -427,10 +432,10 @@ export class Daemon {
   }
 
   /**
-   * Get socket file path
+   * Get the IPC socket address (a named pipe on Windows)
    */
   private getSocketPath(): string {
-    return path.join(this.getDaemonDir(), "daemon.sock");
+    return daemonSocketPath(this.options.projectRoot);
   }
 
   /**

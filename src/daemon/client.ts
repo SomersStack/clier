@@ -7,9 +7,9 @@
 
 import * as net from "net";
 import * as fs from "fs";
-import * as path from "path";
 import { createContextLogger } from "../utils/logger.js";
 import { findProjectRootForDaemon } from "../utils/project-root.js";
+import { daemonSocketPath } from "./utils.js";
 
 const logger = createContextLogger("DaemonClient");
 
@@ -283,7 +283,7 @@ export async function getDaemonClient(
   // If explicit project root provided, use it
   // Otherwise, search upward for .clier/ directory
   const root = projectRoot || findProjectRootForDaemon();
-  const socketPath = path.join(root, ".clier", "daemon.sock");
+  const socketPath = daemonSocketPath(root);
 
   // Check if socket exists
   if (!fs.existsSync(socketPath)) {

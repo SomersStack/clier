@@ -4,9 +4,15 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as fs from "fs";
+import * as net from "net";
 import * as path from "path";
 import * as os from "os";
 import { Daemon } from "../../../src/daemon/index.js";
+import { daemonSocketPath } from "../../../src/daemon/utils.js";
+
+// On Windows the daemon listens on a named pipe, which is never a file and
+// disappears with its server: there is no socket file to clean up.
+const itWithSocketFile = it.skipIf(process.platform === "win32");
 
 // Mock the logger
 vi.mock("../../../src/utils/logger.js", () => ({
@@ -42,8 +48,9 @@ vi.mock("child_process", () => ({
   }),
 }));
 
-// Mock probeSocket (default: socket is not alive)
-vi.mock("../../../src/daemon/utils.js", () => ({
+// Mock probeSocket (default: socket is not alive); keep the real daemonSocketPath
+vi.mock("../../../src/daemon/utils.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/daemon/utils.js")>()),
   probeSocket: vi.fn().mockResolvedValue(false),
 }));
 
@@ -248,7 +255,7 @@ describe("Daemon", () => {
       expect(fs.existsSync(pidPath)).toBe(false);
     });
 
-    it("should remove socket file during cleanup", async () => {
+    itWithSocketFile("should remove socket file during cleanup", async () => {
       const clierDir = path.join(tmpDir, ".clier");
       fs.mkdirSync(clierDir, { recursive: true });
 
@@ -322,8 +329,9 @@ describe("Daemon", () => {
         detached: false,
       });
 
+      // .clier/daemon.sock, or a named pipe on Windows (see daemonSocketPath)
       const socketPath = (daemon as any).getSocketPath();
-      expect(socketPath).toBe(path.join(tmpDir, ".clier", "daemon.sock"));
+      expect(socketPath).toBe(daemonSocketPath(tmpDir));
     });
   });
 
@@ -418,7 +426,7 @@ describe("Daemon", () => {
       (daemon as any).removeSocketFile();
     });
 
-    it("should remove existing socket file", () => {
+    itWithSocketFile("should remove existing socket file", () => {
       const clierDir = path.join(tmpDir, ".clier");
       fs.mkdirSync(clierDir, { recursive: true });
       const socketPath = path.join(clierDir, "daemon.sock");
@@ -450,30 +458,44 @@ describe("Daemon", () => {
       await (daemon as any).cleanStaleFiles();
     });
 
-    it("should remove stale socket file when probe returns false", async () => {
-      const clierDir = path.join(tmpDir, ".clier");
-      fs.mkdirSync(clierDir, { recursive: true });
-      const socketPath = path.join(clierDir, "daemon.sock");
-      fs.writeFileSync(socketPath, "stale");
+    itWithSocketFile(
+      "should remove stale socket file when probe returns false",
+      async () => {
+        const clierDir = path.join(tmpDir, ".clier");
+        fs.mkdirSync(clierDir, { recursive: true });
+        const socketPath = path.join(clierDir, "daemon.sock");
+        fs.writeFileSync(socketPath, "stale");
 
-      const { probeSocket } = await import("../../../src/daemon/utils.js");
-      vi.mocked(probeSocket).mockResolvedValue(false);
+        const { probeSocket } = await import("../../../src/daemon/utils.js");
+        vi.mocked(probeSocket).mockResolvedValue(false);
 
-      const daemon = new Daemon({
-        configPath,
-        projectRoot: tmpDir,
-        detached: true,
-      });
+        const daemon = new Daemon({
+          configPath,
+          projectRoot: tmpDir,
+          detached: true,
+        });
 
-      await (daemon as any).cleanStaleFiles();
-      expect(fs.existsSync(socketPath)).toBe(false);
-    });
+        await (daemon as any).cleanStaleFiles();
+        expect(fs.existsSync(socketPath)).toBe(false);
+      },
+    );
 
     it("should throw when socket probe returns true (live daemon without PID)", async () => {
       const clierDir = path.join(tmpDir, ".clier");
       fs.mkdirSync(clierDir, { recursive: true });
-      const socketPath = path.join(clierDir, "daemon.sock");
-      fs.writeFileSync(socketPath, "live");
+      const socketPath = daemonSocketPath(tmpDir);
+      // Occupy the socket address: with a socket file on Unix; on Windows, where
+      // no file can exist at a pipe's name, with a server on the pipe.
+      let other: net.Server | undefined;
+      if (process.platform === "win32") {
+        other = await new Promise<net.Server>((resolve, reject) => {
+          const s = net.createServer();
+          s.listen(socketPath, () => resolve(s));
+          s.on("error", reject);
+        });
+      } else {
+        fs.writeFileSync(socketPath, "live");
+      }
 
       const { probeSocket } = await import("../../../src/daemon/utils.js");
       vi.mocked(probeSocket).mockResolvedValue(true);
@@ -484,9 +506,15 @@ describe("Daemon", () => {
         detached: true,
       });
 
-      await expect((daemon as any).cleanStaleFiles()).rejects.toThrow(
-        "A daemon appears to be running without a PID file",
-      );
+      try {
+        await expect((daemon as any).cleanStaleFiles()).rejects.toThrow(
+          "A daemon appears to be running without a PID file",
+        );
+      } finally {
+        await new Promise<void>((resolve) =>
+          other ? other.close(() => resolve()) : resolve(),
+        );
+      }
     });
   });
 

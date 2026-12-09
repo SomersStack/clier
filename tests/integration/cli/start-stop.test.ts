@@ -15,6 +15,7 @@ import { Watcher } from "../../../src/watcher.js";
 import { loadConfig } from "../../../src/config/loader.js";
 import { DaemonServer } from "../../../src/daemon/server.js";
 import { DaemonClient } from "../../../src/daemon/client.js";
+import { daemonSocketPath } from "../../../src/daemon/utils.js";
 
 describe("start/stop integration", () => {
   let tempDir: string;
@@ -43,7 +44,7 @@ describe("start/stop integration", () => {
 
   it("should load config, start watcher, and expose daemon status via IPC", async () => {
     const configPath = path.join(tempDir, "clier-pipeline.json");
-    const socketPath = path.join(tempDir, ".clier", "daemon.sock");
+    const socketPath = daemonSocketPath(tempDir);
 
     const config = {
       project_name: "integ-test-start",
@@ -98,7 +99,7 @@ describe("start/stop integration", () => {
 
   it("should list running processes via IPC after start", async () => {
     const configPath = path.join(tempDir, "clier-pipeline.json");
-    const socketPath = path.join(tempDir, ".clier", "daemon.sock");
+    const socketPath = daemonSocketPath(tempDir);
 
     const config = {
       project_name: "integ-test-process-list",
@@ -161,7 +162,7 @@ describe("start/stop integration", () => {
 
   it("should stop a specific process via IPC", async () => {
     const configPath = path.join(tempDir, "clier-pipeline.json");
-    const socketPath = path.join(tempDir, ".clier", "daemon.sock");
+    const socketPath = daemonSocketPath(tempDir);
 
     const config = {
       project_name: "integ-test-stop-process",
@@ -215,7 +216,7 @@ describe("start/stop integration", () => {
 
   it("should shutdown daemon gracefully via IPC", async () => {
     const configPath = path.join(tempDir, "clier-pipeline.json");
-    const socketPath = path.join(tempDir, ".clier", "daemon.sock");
+    const socketPath = daemonSocketPath(tempDir);
 
     const config = {
       project_name: "integ-test-shutdown",
@@ -259,7 +260,7 @@ describe("start/stop integration", () => {
 
   it("should handle start when daemon is already running", async () => {
     const configPath = path.join(tempDir, "clier-pipeline.json");
-    const socketPath = path.join(tempDir, ".clier", "daemon.sock");
+    const socketPath = daemonSocketPath(tempDir);
 
     const config = {
       project_name: "integ-test-already-running",

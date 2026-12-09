@@ -6,11 +6,120 @@
  * event bus could deliver exit events before stdout was fully received.
  */
 
-import { spawn, ChildProcess } from "child_process";
+import { spawn, spawnSync, ChildProcess } from "child_process";
 import { EventEmitter } from "events";
+import * as fs from "fs";
+import * as path from "path";
 import { createContextLogger } from "../utils/logger.js";
 
 const logger = createContextLogger("ManagedProcess");
+
+const isWindows = process.platform === "win32";
+
+/**
+ * The shell that runs pipeline commands, as `spawn`'s `shell` option.
+ *
+ * On macOS and Linux this is `true`, meaning `/bin/sh`. On Windows `true` means
+ * cmd.exe, which cannot run `./scripts/start.sh` or the other POSIX shell syntax
+ * pipelines are written in, so Windows uses Git for Windows' bash instead:
+ * `CLIER_SHELL` if set, else {@link findGitBash}, else cmd.exe as before.
+ *
+ * @internal Exported for tests.
+ */
+export function resolveServiceShell(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  exists: (file: string) => boolean = fs.existsSync,
+): string | true {
+  if (platform !== "win32") {
+    return true;
+  }
+  return env.CLIER_SHELL || findGitBash(env.PATH ?? "", exists) || true;
+}
+
+/**
+ * Find Git for Windows' bash.exe: the first one on PATH that is not a WSL launcher,
+ * else the one Git installs next to git.exe's directory (`Git\cmd\git.exe` and
+ * `Git\mingw64\bin\git.exe` both lead to `Git\bin\bash.exe`).
+ *
+ * System32 and WindowsApps each hold a bash.exe that starts WSL instead, and
+ * CreateProcess searches System32 before PATH, so a bare `bash` would find that one;
+ * this returns a full path.
+ *
+ * @internal Exported for tests.
+ */
+export function findGitBash(
+  pathEnv: string,
+  exists: (file: string) => boolean = fs.existsSync,
+): string | undefined {
+  const dirs = pathEnv.split(path.win32.delimiter).filter(Boolean);
+  const isWslLauncherDir = (dir: string) =>
+    /[\\/](system32|windowsapps)[\\/]?$/i.test(dir);
+  for (const dir of dirs) {
+    const candidate = path.win32.join(dir, "bash.exe");
+    if (!isWslLauncherDir(dir) && exists(candidate)) {
+      return candidate;
+    }
+  }
+  for (const dir of dirs) {
+    if (!exists(path.win32.join(dir, "git.exe"))) {
+      continue;
+    }
+    for (const relative of ["../bin/bash.exe", "../../bin/bash.exe"]) {
+      const candidate = path.win32.resolve(dir, relative);
+      if (exists(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return undefined;
+}
+
+let serviceShellCache: string | true | undefined;
+
+function serviceShell(): string | true {
+  if (serviceShellCache === undefined) {
+    serviceShellCache = resolveServiceShell();
+    if (isWindows) {
+      logger.debug("Windows service shell", { shell: serviceShellCache });
+    }
+  }
+  return serviceShellCache;
+}
+
+/**
+ * End a process and everything it started, on Windows.
+ *
+ * Windows has no process groups, so `process.kill(-pid)` throws there, and the
+ * fallback `child.kill()` ends only the shell: the program it started (`dotnet run`,
+ * and the app that starts in turn) keeps running and keeps its ports. `taskkill /T`
+ * ends every process still linked to the shell in the Windows process tree, and
+ * `/F` is required because Windows cannot ask a console program to stop: it has no
+ * SIGTERM.
+ *
+ * That tree holds every native program the command ran, and their children, since
+ * Git's bash keeps a process of its own between itself and each native program it
+ * starts. It does not hold an MSYS program (`sleep`, `tail -F`, `grep`) that bash
+ * runs from a script (even through `exec`), in the background or in a pipeline: the
+ * bash process that starts one exits once it has, which leaves the program without a
+ * living Windows parent for the tree to reach it through. Such a program keeps
+ * running after the stop until it exits on its own (docs/TROUBLESHOOTING.md, under
+ * Windows).
+ */
+function killTree(pid: number): void {
+  const result = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+    windowsHide: true,
+    encoding: "utf8",
+  });
+  if (result.error) {
+    throw result.error;
+  }
+  if (result.status !== 0) {
+    throw new Error(
+      `taskkill /PID ${pid} /T /F exited ${result.status}: ${(result.stderr || result.stdout || "").trim()}`,
+    );
+  }
+}
 
 /**
  * Configuration for a managed process
@@ -229,9 +338,15 @@ export class ManagedProcess extends EventEmitter {
       this.child = spawn(this.config.command, [], {
         cwd: this.config.cwd || process.cwd(),
         env: { ...process.env, ...this.config.env },
-        shell: true,
+        shell: serviceShell(),
         stdio: [this.config.input?.enabled ? "pipe" : "ignore", "pipe", "pipe"],
-        detached,
+        // Windows has no process groups (stop() ends the tree with taskkill), and
+        // there `detached` means DETACHED_PROCESS: the shell would get no console,
+        // so every console program it runs would open a window of its own.
+        // windowsHide gives the shell a hidden console that its children share.
+        // windowsHide is ignored on macOS and Linux.
+        detached: isWindows ? false : detached,
+        windowsHide: true,
       });
 
       this.lastStartTime = Date.now();
@@ -316,7 +431,11 @@ export class ManagedProcess extends EventEmitter {
         if (this.child && this._status === "running" && this.child.pid) {
           const detached = this.config.detached !== false;
           logger.warn(
-            detached ? "Force killing process group" : "Force killing process",
+            isWindows
+              ? "Force killing process tree"
+              : detached
+                ? "Force killing process group"
+                : "Force killing process",
             {
               name: this.config.name,
               pid: this.child.pid,
@@ -324,7 +443,9 @@ export class ManagedProcess extends EventEmitter {
           );
           // Kill process (or entire process group if detached) with SIGKILL
           try {
-            if (detached) {
+            if (isWindows) {
+              killTree(this.child.pid);
+            } else if (detached) {
               process.kill(-this.child.pid, "SIGKILL");
             } else {
               this.child.kill("SIGKILL");
@@ -378,7 +499,20 @@ export class ManagedProcess extends EventEmitter {
       this.once("exit", cleanup);
 
       // Send signal to process (or process group if detached)
-      if (this.child!.pid) {
+      if (this.child!.pid && isWindows) {
+        // No signals or process groups on Windows: end the shell and everything it
+        // started (see killTree). This is immediate; there is no graceful phase.
+        try {
+          killTree(this.child!.pid);
+        } catch (err) {
+          logger.warn("Failed to kill process tree, trying single process", {
+            name: this.config.name,
+            pid: this.child!.pid,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          this.child!.kill(signal);
+        }
+      } else if (this.child!.pid) {
         const detached = this.config.detached !== false;
         if (detached) {
           // Kill entire process group (negative PID) - ensures all child processes are killed

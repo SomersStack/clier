@@ -557,8 +557,7 @@ Clier automatically finds the project root by searching upward through parent di
 ## Requirements
 
 - Node.js >= 18.0.0
-- Unix-like OS (macOS, Linux) for Unix sockets
-- Windows support planned
+- macOS, Linux or Windows. On Windows, service commands run under the bash that comes with [Git for Windows](https://gitforwindows.org/): see [Troubleshooting](TROUBLESHOOTING.md#windows) for what differs there
 
 ## Examples
 

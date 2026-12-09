@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `clier stop <name>`, `clier restart <name>`, and `clier reload <name>` now target a specific service when given a name
 - `clier stop`, `clier restart`, and `clier reload` with no args continue to operate on the entire daemon
 - `clier restart` and `clier reload` now use `--config <path>` instead of positional argument for config path
+- **Windows support**: the daemon listens on a named pipe per project (`\\.\pipe\clier-<hash>`) in place of `.clier/daemon.sock`; service commands run under Git for Windows' bash, or the one `CLIER_SHELL` names; and stopping a service ends its whole process tree with `taskkill /T /F`. What differs from macOS and Linux is listed under Windows in [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md#windows)
 
 ### Changed
 - **Breaking**: Services now default to `restart: "on-failure"` instead of always restarting. Services that need restart on clean exit should set `restart: "always"`
@@ -45,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - ESM `require()` error in watcher causing `clier reload` to fail with "require is not defined"
 - Updated `clier reload` description to clarify it keeps same daemon PID but restarts all processes
+- The daemon failed to start when Clier was installed under a path containing a space or another character that URLs escape: it located its entry script through `URL.pathname`, which keeps escapes such as `%20`
 
 ## [0.1.0] - 2024-01-21
 

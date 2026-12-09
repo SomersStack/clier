@@ -1,8 +1,43 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { execFileSync } from "child_process";
 import {
   ProcessManager,
   ProcessConfig,
 } from "../../../src/core/process-manager.js";
+
+/**
+ * Every process under `pid` in the Windows process tree, read from CIM: Windows
+ * has no pgrep.
+ */
+function windowsDescendants(pid: number): { pid: number; name: string }[] {
+  const rows = execFileSync(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name)" }',
+    ],
+    { encoding: "utf-8", windowsHide: true },
+  );
+  const childrenOf = new Map<number, { pid: number; name: string }[]>();
+  for (const row of rows.split(/\r?\n/)) {
+    const [child, parent, ...name] = row.trim().split(" ");
+    if (child && parent) {
+      const siblings = childrenOf.get(Number(parent)) ?? [];
+      siblings.push({ pid: Number(child), name: name.join(" ") });
+      childrenOf.set(Number(parent), siblings);
+    }
+  }
+  const found: { pid: number; name: string }[] = [];
+  const queue = [...(childrenOf.get(pid) ?? [])];
+  while (queue.length > 0) {
+    const next = queue.shift()!;
+    found.push(next);
+    queue.push(...(childrenOf.get(next.pid) ?? []));
+  }
+  return found;
+}
 
 describe("ProcessManager", () => {
   let manager: ProcessManager;
@@ -540,67 +575,127 @@ describe("ProcessManager", () => {
   });
 
   describe("child process cleanup", () => {
-    it("should kill child processes spawned by shell commands", async () => {
-      // This test verifies that when we stop a process, any child processes
-      // spawned by the shell are also killed (not orphaned)
-      const config: ProcessConfig = {
-        name: "test-child-cleanup",
-        // This command spawns a child sleep process
-        command: "sleep 10 & sleep 10",
-        type: "service",
-      };
+    // Not on Windows: there the sleeps are MSYS programs that Git's bash forks,
+    // which leaves them outside the shell's Windows process tree, so a stop does
+    // not reach them (see killTree in src/core/managed-process.ts). The Windows
+    // test below covers what a stop does reach there.
+    it.skipIf(process.platform === "win32")(
+      "should kill child processes spawned by shell commands",
+      async () => {
+        // This test verifies that when we stop a process, any child processes
+        // spawned by the shell are also killed (not orphaned)
+        const config: ProcessConfig = {
+          name: "test-child-cleanup",
+          // This command spawns a child sleep process
+          command: "sleep 10 & sleep 10",
+          type: "service",
+        };
 
-      const startPromise = new Promise<number>((resolve) => {
-        manager.on("start", (name, pid) => {
-          if (name === "test-child-cleanup") {
-            resolve(pid);
-          }
+        const startPromise = new Promise<number>((resolve) => {
+          manager.on("start", (name, pid) => {
+            if (name === "test-child-cleanup") {
+              resolve(pid);
+            }
+          });
         });
-      });
 
-      await manager.startProcess(config);
-      const shellPid = await startPromise;
+        await manager.startProcess(config);
+        const shellPid = await startPromise;
 
-      // Get PIDs of all sleep processes (children of shell)
-      const { execSync } = await import("child_process");
-      const childrenBefore = execSync(`pgrep -P ${shellPid}`, {
-        encoding: "utf-8",
-      })
-        .trim()
-        .split("\n")
-        .filter((line) => line.length > 0)
-        .map((pid) => parseInt(pid));
+        // Get PIDs of all sleep processes (children of shell)
+        const { execSync } = await import("child_process");
+        const childrenBefore = execSync(`pgrep -P ${shellPid}`, {
+          encoding: "utf-8",
+        })
+          .trim()
+          .split("\n")
+          .filter((line) => line.length > 0)
+          .map((pid) => parseInt(pid));
 
-      expect(childrenBefore.length).toBeGreaterThan(0);
+        expect(childrenBefore.length).toBeGreaterThan(0);
 
-      // Stop the process
-      await manager.stopProcess("test-child-cleanup");
+        // Stop the process
+        await manager.stopProcess("test-child-cleanup");
 
-      // Wait for cleanup
-      await new Promise((r) => setTimeout(r, 100));
+        // Wait for cleanup
+        await new Promise((r) => setTimeout(r, 100));
 
-      // Verify that child processes are also killed
-      for (const childPid of childrenBefore) {
+        // Verify that child processes are also killed
+        for (const childPid of childrenBefore) {
+          try {
+            process.kill(childPid, 0); // Check if process exists
+            // If we reach here, the process still exists - FAIL
+            expect.fail(
+              `Child process ${childPid} still running after parent stopped`,
+            );
+          } catch {
+            // Process doesn't exist - GOOD
+          }
+        }
+
+        // Verify shell process is also killed
         try {
-          process.kill(childPid, 0); // Check if process exists
-          // If we reach here, the process still exists - FAIL
+          process.kill(shellPid, 0);
           expect.fail(
-            `Child process ${childPid} still running after parent stopped`,
+            `Shell process ${shellPid} still running after stop command`,
           );
         } catch {
           // Process doesn't exist - GOOD
         }
-      }
+      },
+      10000,
+    );
 
-      // Verify shell process is also killed
-      try {
-        process.kill(shellPid, 0);
-        expect.fail(
-          `Shell process ${shellPid} still running after stop command`,
-        );
-      } catch {
-        // Process doesn't exist - GOOD
-      }
-    }, 10000);
+    it.runIf(process.platform === "win32")(
+      "should kill native programs started by shell commands, and their children",
+      async () => {
+        // Git's bash keeps a process of its own between itself and each native
+        // program it starts, so these stay in the shell's Windows process tree,
+        // and a stop must end all of them: two node programs, one of which starts
+        // a third, as `dotnet run` starts the app it builds.
+        const node = process.execPath.replace(/\\/g, "/");
+        const idle = "setTimeout(() => {}, 10000)";
+        const starter = `require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(idle)}], { stdio: "ignore" }); ${idle}`;
+        const config: ProcessConfig = {
+          name: "test-native-cleanup",
+          command: `"${node}" -e '${idle}' & "${node}" -e '${starter}'`,
+          type: "service",
+        };
+
+        const startPromise = new Promise<number>((resolve) => {
+          manager.on("start", (name, pid) => {
+            if (name === "test-native-cleanup") {
+              resolve(pid);
+            }
+          });
+        });
+
+        await manager.startProcess(config);
+        const shellPid = await startPromise;
+
+        let programs: number[] = [];
+        for (let i = 0; i < 40 && programs.length < 3; i++) {
+          await new Promise((r) => setTimeout(r, 250));
+          programs = windowsDescendants(shellPid)
+            .filter((p) => p.name.toLowerCase() === "node.exe")
+            .map((p) => p.pid);
+        }
+        expect(programs).toHaveLength(3);
+
+        await manager.stopProcess("test-native-cleanup");
+        await new Promise((r) => setTimeout(r, 500));
+
+        const stillRunning = [shellPid, ...programs].filter((pid) => {
+          try {
+            process.kill(pid, 0);
+            return true;
+          } catch {
+            return false;
+          }
+        });
+        expect(stillRunning).toEqual([]);
+      },
+      30000,
+    );
   });
 });

@@ -435,8 +435,16 @@ export class DaemonController {
    * Shutdown the daemon gracefully
    */
   async "daemon.shutdown"(): Promise<{ success: true }> {
-    // Trigger graceful shutdown
-    process.kill(process.pid, "SIGTERM");
+    // Trigger graceful shutdown, through the daemon's own SIGTERM handler
+    if (process.platform === "win32") {
+      // Windows has no signals to deliver: process.kill(pid, "SIGTERM") terminates
+      // the process outright. The daemon died before replying, without stopping
+      // its services, which kept running and holding their ports. Emitting the
+      // event runs the same handler, once this reply has been written.
+      setImmediate(() => process.emit("SIGTERM", "SIGTERM"));
+    } else {
+      process.kill(process.pid, "SIGTERM");
+    }
     return { success: true };
   }
 

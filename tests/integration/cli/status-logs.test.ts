@@ -12,6 +12,7 @@ import path from "path";
 import { Watcher } from "../../../src/watcher.js";
 import { DaemonServer } from "../../../src/daemon/server.js";
 import { DaemonClient } from "../../../src/daemon/client.js";
+import { daemonSocketPath } from "../../../src/daemon/utils.js";
 
 describe("status/logs integration", () => {
   let tempDir: string;
@@ -25,7 +26,7 @@ describe("status/logs integration", () => {
     tempDir = await mkdtemp(path.join(tmpdir(), "clier-integ-status-"));
     await mkdir(path.join(tempDir, ".clier", "logs"), { recursive: true });
     configPath = path.join(tempDir, "clier-pipeline.json");
-    socketPath = path.join(tempDir, ".clier", "daemon.sock");
+    socketPath = daemonSocketPath(tempDir);
   });
 
   afterEach(async () => {

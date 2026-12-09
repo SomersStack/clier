@@ -8,6 +8,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 import { DaemonClient } from "../../../src/daemon/client.js";
+import { daemonSocketPath } from "../../../src/daemon/utils.js";
 
 // Mock the logger
 vi.mock("../../../src/utils/logger.js", () => ({
@@ -137,7 +138,11 @@ describe("DaemonClient", () => {
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clier-client-test-"));
-    socketPath = path.join(tmpDir, "test.sock");
+    // Windows binds only named pipes, never a socket file (see daemonSocketPath).
+    socketPath =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\${path.basename(tmpDir)}`
+        : path.join(tmpDir, "test.sock");
   });
 
   afterEach(async () => {
@@ -480,10 +485,11 @@ describe("DaemonClient", () => {
     });
 
     it("should create and connect a client when socket exists", async () => {
-      // getDaemonClient builds path as: projectRoot/.clier/daemon.sock
+      // getDaemonClient connects to daemonSocketPath(projectRoot):
+      // projectRoot/.clier/daemon.sock, or a named pipe on Windows
       const clierDir = path.join(tmpDir, ".clier");
       fs.mkdirSync(clierDir, { recursive: true });
-      const expectedSocketPath = path.join(clierDir, "daemon.sock");
+      const expectedSocketPath = daemonSocketPath(tmpDir);
 
       const result = await createTestServer(expectedSocketPath);
       testServer = result.server;
@@ -500,7 +506,7 @@ describe("DaemonClient", () => {
     it("should accept options object with retries", async () => {
       const clierDir = path.join(tmpDir, ".clier");
       fs.mkdirSync(clierDir, { recursive: true });
-      const expectedSocketPath = path.join(clierDir, "daemon.sock");
+      const expectedSocketPath = daemonSocketPath(tmpDir);
 
       const result = await createTestServer(expectedSocketPath);
       testServer = result.server;

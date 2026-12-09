@@ -2,7 +2,7 @@
  * Unit tests for daemon controller RPC methods
  */
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { DaemonController } from "../../../src/daemon/controller.js";
 import { Watcher } from "../../../src/watcher.js";
 import { ProcessManager } from "../../../src/core/process-manager.js";
@@ -499,6 +499,48 @@ describe("DaemonController", () => {
 
       expect(result.healthy).toBe(false);
       expect(result.checks.orchestrator).toBe(false);
+    });
+  });
+
+  describe("daemon.shutdown", () => {
+    const platform = process.platform;
+
+    afterEach(() => {
+      Object.defineProperty(process, "platform", { value: platform });
+      vi.restoreAllMocks();
+    });
+
+    it("sends itself SIGTERM on macOS and Linux", async () => {
+      Object.defineProperty(process, "platform", { value: "linux" });
+      const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+
+      const result = await controller["daemon.shutdown"]();
+
+      expect(result).toEqual({ success: true });
+      expect(kill).toHaveBeenCalledWith(process.pid, "SIGTERM");
+    });
+
+    it("runs its SIGTERM handler on Windows, after replying, without terminating itself", async () => {
+      Object.defineProperty(process, "platform", { value: "win32" });
+      const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+      // Swallow only the SIGTERM event, so no real handler runs in the test.
+      const realEmit = process.emit.bind(process) as (
+        ...args: unknown[]
+      ) => boolean;
+      const emit = vi
+        .spyOn(process, "emit")
+        .mockImplementation(((event: string, ...args: unknown[]) =>
+          event === "SIGTERM"
+            ? true
+            : realEmit(event, ...args)) as typeof process.emit);
+
+      const result = await controller["daemon.shutdown"]();
+
+      expect(result).toEqual({ success: true });
+      expect(emit).not.toHaveBeenCalledWith("SIGTERM", "SIGTERM");
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(emit).toHaveBeenCalledWith("SIGTERM", "SIGTERM");
+      expect(kill).not.toHaveBeenCalled();
     });
   });
 });

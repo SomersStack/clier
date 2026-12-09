@@ -85,8 +85,13 @@ export class DaemonServer extends EventEmitter {
     return new Promise((resolve, reject) => {
       this.server!.listen(socketPath, () => {
         try {
-          // Set socket permissions (owner only)
-          fs.chmodSync(socketPath, 0o600);
+          // Set socket permissions (owner only). A Windows named pipe has no file
+          // mode; its default security descriptor already lets only its creator,
+          // administrators and SYSTEM write to it, so no other user can send the
+          // daemon a request.
+          if (process.platform !== "win32") {
+            fs.chmodSync(socketPath, 0o600);
+          }
           logger.info("IPC server listening", { socketPath });
           resolve();
         } catch (error) {

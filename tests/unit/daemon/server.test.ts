@@ -125,7 +125,11 @@ describe("DaemonServer", () => {
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clier-server-test-"));
-    socketPath = path.join(tmpDir, "test.sock");
+    // Windows binds only named pipes, never a socket file (see daemonSocketPath).
+    socketPath =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\${path.basename(tmpDir)}`
+        : path.join(tmpDir, "test.sock");
 
     // DaemonServer takes a Watcher, but our mock DaemonController ignores it
     server = new DaemonServer({} as any);
@@ -151,43 +155,69 @@ describe("DaemonServer", () => {
       expect(fs.existsSync(socketPath)).toBe(true);
     });
 
-    it("should set socket permissions to 0o600", async () => {
-      await server.start(socketPath);
-      const stats = fs.statSync(socketPath);
-      // On Unix, mode includes file type bits; mask to permission bits
-      const permissions = stats.mode & 0o777;
-      expect(permissions).toBe(0o600);
-    });
+    // A Windows named pipe has no file mode; its access comes from its default
+    // security descriptor instead (see DaemonServer.start).
+    it.skipIf(process.platform === "win32")(
+      "should set socket permissions to 0o600",
+      async () => {
+        await server.start(socketPath);
+        const stats = fs.statSync(socketPath);
+        // On Unix, mode includes file type bits; mask to permission bits
+        const permissions = stats.mode & 0o777;
+        expect(permissions).toBe(0o600);
+      },
+    );
 
-    it("should remove stale socket file before binding", async () => {
-      // Create a stale socket file
-      fs.writeFileSync(socketPath, "stale");
-      expect(fs.existsSync(socketPath)).toBe(true);
+    // A named pipe cannot go stale (it disappears with its server), and no file
+    // can be written at a pipe's name, so this has nothing to test on Windows.
+    it.skipIf(process.platform === "win32")(
+      "should remove stale socket file before binding",
+      async () => {
+        // Create a stale socket file
+        fs.writeFileSync(socketPath, "stale");
+        expect(fs.existsSync(socketPath)).toBe(true);
 
-      await server.start(socketPath);
+        await server.start(socketPath);
 
-      // Server should have replaced it
-      expect(fs.existsSync(socketPath)).toBe(true);
+        // Server should have replaced it
+        expect(fs.existsSync(socketPath)).toBe(true);
 
-      // Should be able to connect
-      const response = await sendRequest(socketPath, {
-        jsonrpc: "2.0",
-        method: "ping",
-        id: 1,
-      });
-      expect(response.result).toEqual({ pong: true });
-    });
+        // Should be able to connect
+        const response = await sendRequest(socketPath, {
+          jsonrpc: "2.0",
+          method: "ping",
+          id: 1,
+        });
+        expect(response.result).toEqual({ pong: true });
+      },
+    );
 
     it("should throw if socket is probed as alive (another daemon listening)", async () => {
-      // Create a socket file
-      fs.writeFileSync(socketPath, "active");
+      // Occupy the socket address: with a socket file on Unix; on Windows, where
+      // no file can exist at a pipe's name, with another server on the pipe.
+      let other: net.Server | undefined;
+      if (process.platform === "win32") {
+        other = await new Promise<net.Server>((resolve, reject) => {
+          const s = net.createServer();
+          s.listen(socketPath, () => resolve(s));
+          s.on("error", reject);
+        });
+      } else {
+        fs.writeFileSync(socketPath, "active");
+      }
 
       const { probeSocket } = await import("../../../src/daemon/utils.js");
       vi.mocked(probeSocket).mockResolvedValueOnce(true);
 
-      await expect(server.start(socketPath)).rejects.toThrow(
-        "Another daemon is already listening",
-      );
+      try {
+        await expect(server.start(socketPath)).rejects.toThrow(
+          "Another daemon is already listening",
+        );
+      } finally {
+        await new Promise<void>((resolve) =>
+          other ? other.close(() => resolve()) : resolve(),
+        );
+      }
     });
   });
 

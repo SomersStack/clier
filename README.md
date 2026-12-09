@@ -28,7 +28,7 @@ Verify it's working:
 clier --version
 ```
 
-**Requirements:** Node.js >= 18.0.0, macOS or Linux.
+**Requirements:** Node.js >= 18.0.0, on macOS, Linux or Windows. On Windows, service commands run under the bash that comes with [Git for Windows](https://gitforwindows.org/): see [Troubleshooting](docs/TROUBLESHOOTING.md#windows) for what differs there.
 
 ## Quick Start
 
