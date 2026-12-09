@@ -78,7 +78,10 @@ export async function serviceStartCommand(
         const initialInput = args?.length ? args.join(" ") : undefined;
 
         console.log(chalk.cyan(`\nStarting service: ${serviceName}`));
-        await client.request("process.start", { name: serviceName, initialInput });
+        await client.request("process.start", {
+          name: serviceName,
+          initialInput,
+        });
 
         printSuccess(`Service "${serviceName}" started successfully`);
         if (initialInput) {
@@ -89,7 +92,9 @@ export async function serviceStartCommand(
         client.disconnect();
         return 0;
       } catch (retryError) {
-        printError(retryError instanceof Error ? retryError.message : String(retryError));
+        printError(
+          retryError instanceof Error ? retryError.message : String(retryError),
+        );
         return 1;
       }
     }

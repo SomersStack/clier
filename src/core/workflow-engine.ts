@@ -6,7 +6,11 @@
  * that can start/stop/restart processes, await events, and emit custom events.
  */
 
-import type { WorkflowItem, WorkflowStep, WorkflowCondition } from "../config/types.js";
+import type {
+  WorkflowItem,
+  WorkflowStep,
+  WorkflowCondition,
+} from "../config/types.js";
 import type { ClierEvent, EventHandlerFn } from "../types/events.js";
 import type { ProcessManager } from "./process-manager.js";
 import type { EventHandler } from "./event-handler.js";
@@ -219,7 +223,9 @@ export class WorkflowEngine {
       return this.buildStatus(wf);
     }
 
-    return Array.from(this.workflows.values()).map((wf) => this.buildStatus(wf));
+    return Array.from(this.workflows.values()).map((wf) =>
+      this.buildStatus(wf),
+    );
   }
 
   /**
@@ -233,7 +239,9 @@ export class WorkflowEngine {
 
   private buildStatus(wf: WorkflowItem): WorkflowStatus {
     const active = this.activeRuns.get(wf.name);
-    const lastCompleted = !active ? this.lastCompletedRuns.get(wf.name) : undefined;
+    const lastCompleted = !active
+      ? this.lastCompletedRuns.get(wf.name)
+      : undefined;
     return {
       name: wf.name,
       manual: wf.manual ?? false,
@@ -295,7 +303,8 @@ export class WorkflowEngine {
         } catch (error) {
           stepState.status = "failed";
           stepState.completedAt = Date.now();
-          stepState.error = error instanceof Error ? error.message : String(error);
+          stepState.error =
+            error instanceof Error ? error.message : String(error);
 
           const failureAction = step.on_failure ?? wf.on_failure ?? "abort";
 
@@ -331,7 +340,9 @@ export class WorkflowEngine {
 
       // If we get here without being set to failed/cancelled
       if (status.status === "running") {
-        status.status = abortController.signal.aborted ? "cancelled" : "completed";
+        status.status = abortController.signal.aborted
+          ? "cancelled"
+          : "completed";
         status.completedAt = Date.now();
 
         if (status.status === "completed") {
@@ -346,7 +357,10 @@ export class WorkflowEngine {
     }
   }
 
-  private async executeStep(step: WorkflowStep, signal: AbortSignal): Promise<void> {
+  private async executeStep(
+    step: WorkflowStep,
+    signal: AbortSignal,
+  ): Promise<void> {
     switch (step.action) {
       case "run": {
         // Trigger the process via orchestrator
@@ -416,7 +430,9 @@ export class WorkflowEngine {
       }
 
       default:
-        throw new Error(`Unknown workflow step action: ${(step as WorkflowStep).action}`);
+        throw new Error(
+          `Unknown workflow step action: ${(step as WorkflowStep).action}`,
+        );
     }
   }
 
@@ -456,7 +472,11 @@ export class WorkflowEngine {
       if (timeout > 0) {
         timer = setTimeout(() => {
           cleanup();
-          reject(new Error(`Timeout waiting for event "${eventName}" after ${timeout}ms`));
+          reject(
+            new Error(
+              `Timeout waiting for event "${eventName}" after ${timeout}ms`,
+            ),
+          );
         }, timeout);
       }
     });
@@ -500,7 +520,12 @@ export class WorkflowEngine {
     const event: ClierEvent = {
       name: eventName,
       processName: name,
-      type: suffix === "completed" ? "success" : suffix === "failed" ? "error" : "custom",
+      type:
+        suffix === "completed"
+          ? "success"
+          : suffix === "failed"
+            ? "error"
+            : "custom",
       data,
       timestamp: Date.now(),
     };

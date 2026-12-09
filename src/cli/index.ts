@@ -66,10 +66,7 @@ export function createCLI(): Command {
       "[config]",
       "Path to clier-pipeline.json (default: ./clier-pipeline.json)",
     )
-    .option(
-      "--paused",
-      "Start daemon without auto-starting any entry points",
-    )
+    .option("--paused", "Start daemon without auto-starting any entry points")
     .action(async (configPath?: string, options?: { paused?: boolean }) => {
       const exitCode = await startCommand(configPath, {
         paused: options?.paused,
@@ -584,9 +581,7 @@ export function createCLI(): Command {
     );
 
   // Workflow commands
-  const workflow = program
-    .command("workflow")
-    .description("Manage workflows");
+  const workflow = program.command("workflow").description("Manage workflows");
 
   workflow
     .command("run")

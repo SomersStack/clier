@@ -625,7 +625,10 @@ export class DaemonController {
     // Fire-and-forget: start but don't await
     engine.triggerWorkflow(params.name, "manual").catch((err) => {
       // Error will be captured in workflow status
-      logger.error("Workflow failed", { name: params.name, error: err instanceof Error ? err.message : String(err) });
+      logger.error("Workflow failed", {
+        name: params.name,
+        error: err instanceof Error ? err.message : String(err),
+      });
     });
     return { success: true };
   }
@@ -645,7 +648,9 @@ export class DaemonController {
   /**
    * Cancel a running workflow
    */
-  async "workflow.cancel"(params: { name: string }): Promise<{ success: true }> {
+  async "workflow.cancel"(params: {
+    name: string;
+  }): Promise<{ success: true }> {
     const engine = this.watcher.getWorkflowEngine();
     if (!engine) {
       throw new Error("WorkflowEngine not initialized");

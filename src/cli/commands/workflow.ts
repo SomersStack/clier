@@ -7,12 +7,12 @@
 import chalk from "chalk";
 import Table from "cli-table3";
 import { getDaemonClient } from "../../daemon/client.js";
-import type { WorkflowStatus, WorkflowRunStatus, WorkflowStepStatus } from "../../core/workflow-engine.js";
-import {
-  printSuccess,
-  printError,
-  printWarning,
-} from "../utils/formatter.js";
+import type {
+  WorkflowStatus,
+  WorkflowRunStatus,
+  WorkflowStepStatus,
+} from "../../core/workflow-engine.js";
+import { printSuccess, printError, printWarning } from "../utils/formatter.js";
 
 /** Spinner frames for running steps */
 const SPINNER = ["◐", "◓", "◑", "◒"];
@@ -70,7 +70,9 @@ function renderProgress(
     switch (step.status) {
       case "completed":
         icon = chalk.green("✓");
-        statusText = chalk.green("completed") + (duration ? chalk.gray(`  (${duration})`) : "");
+        statusText =
+          chalk.green("completed") +
+          (duration ? chalk.gray(`  (${duration})`) : "");
         break;
       case "running":
         icon = chalk.cyan(SPINNER[spinnerIdx % SPINNER.length]);
@@ -78,7 +80,9 @@ function renderProgress(
         break;
       case "failed":
         icon = chalk.red("✗");
-        statusText = chalk.red("failed") + (step.error ? chalk.red(` — ${step.error}`) : "");
+        statusText =
+          chalk.red("failed") +
+          (step.error ? chalk.red(` — ${step.error}`) : "");
         break;
       case "skipped":
         icon = chalk.gray("○");
@@ -91,7 +95,9 @@ function renderProgress(
         break;
     }
 
-    lines.push(`  ${icon} ${chalk.white(num)}  ${target.padEnd(20)} ${statusText}`);
+    lines.push(
+      `  ${icon} ${chalk.white(num)}  ${target.padEnd(20)} ${statusText}`,
+    );
   }
 
   return lines.join("\n");
@@ -123,7 +129,12 @@ export async function workflowRunCommand(
   } catch (error) {
     if (error instanceof Error && error.message.includes("not running")) {
       if (json) {
-        console.log(JSON.stringify({ type: "error", error: "Clier daemon is not running" }));
+        console.log(
+          JSON.stringify({
+            type: "error",
+            error: "Clier daemon is not running",
+          }),
+        );
       } else {
         printWarning("Clier daemon is not running");
         console.log("  Start it with: clier start");
@@ -145,7 +156,13 @@ export async function workflowRunCommand(
  * Poll and display human-friendly progress
  */
 async function pollHuman(
-  client: { request: <T>(method: string, params?: Record<string, unknown>) => Promise<T>; disconnect: () => void },
+  client: {
+    request: <T>(
+      method: string,
+      params?: Record<string, unknown>,
+    ) => Promise<T>;
+    disconnect: () => void;
+  },
   name: string,
 ): Promise<number> {
   let spinnerIdx = 0;
@@ -183,7 +200,11 @@ async function pollHuman(
     clearAndRender(renderProgress(name, run, spinnerIdx));
 
     // Check terminal states
-    if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") {
+    if (
+      run.status === "completed" ||
+      run.status === "failed" ||
+      run.status === "cancelled"
+    ) {
       const totalDuration = run.completedAt
         ? formatDuration(run.completedAt - run.startedAt)
         : "";
@@ -218,7 +239,13 @@ async function pollHuman(
  * Poll and emit NDJSON progress
  */
 async function pollJson(
-  client: { request: <T>(method: string, params?: Record<string, unknown>) => Promise<T>; disconnect: () => void },
+  client: {
+    request: <T>(
+      method: string,
+      params?: Record<string, unknown>,
+    ) => Promise<T>;
+    disconnect: () => void;
+  },
   name: string,
 ): Promise<number> {
   const emitted = (line: Record<string, unknown>) => {
@@ -279,7 +306,11 @@ async function pollJson(
     }
 
     // Check terminal states
-    if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") {
+    if (
+      run.status === "completed" ||
+      run.status === "failed" ||
+      run.status === "cancelled"
+    ) {
       const line: Record<string, unknown> = {
         type: run.status,
         workflow: name,
@@ -399,7 +430,13 @@ function printWorkflowTable(workflows: WorkflowStatus[]): void {
       ? formatWorkflowRunStatus(wf.active.status)
       : chalk.gray("idle");
 
-    table.push([wf.name, wf.stepCount.toString(), trigger, status, wf.on_failure]);
+    table.push([
+      wf.name,
+      wf.stepCount.toString(),
+      trigger,
+      status,
+      wf.on_failure,
+    ]);
   }
 
   console.log(chalk.bold("Workflows"));

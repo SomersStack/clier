@@ -325,10 +325,11 @@ export class EventHandler {
 
     // Check if success_filter is configured — if so, it overrides exit code
     if (item.success_filter) {
-      const exitData = (event.data as {
-        stdout?: string[];
-        stderr?: string[];
-      }) || {};
+      const exitData =
+        (event.data as {
+          stdout?: string[];
+          stderr?: string[];
+        }) || {};
       const isSuccess = this.evaluateSuccessFilter(item, exitData);
 
       if (isSuccess) {

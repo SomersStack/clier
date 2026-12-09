@@ -343,7 +343,8 @@ export async function statusCommand(
   try {
     if (json) {
       // JSON output mode
-      const { daemonStatus, processes, stageMap, workflows } = await fetchStatus();
+      const { daemonStatus, processes, stageMap, workflows } =
+        await fetchStatus();
       const { stageGroups, ungrouped } = groupByStage(processes, stageMap);
 
       const output: JsonOutput = {
@@ -384,7 +385,8 @@ export async function statusCommand(
       while (running) {
         try {
           clearScreen();
-          const { daemonStatus, processes, stageMap, workflows } = await fetchStatus();
+          const { daemonStatus, processes, stageMap, workflows } =
+            await fetchStatus();
           renderStatus(daemonStatus, processes, stageMap, true, workflows);
         } catch (error) {
           clearScreen();
@@ -413,7 +415,8 @@ export async function statusCommand(
       return 0;
     } else {
       // Single status check
-      const { daemonStatus, processes, stageMap, workflows } = await fetchStatus();
+      const { daemonStatus, processes, stageMap, workflows } =
+        await fetchStatus();
       renderStatus(daemonStatus, processes, stageMap, false, workflows);
       return 0;
     }

@@ -18,7 +18,11 @@ import { WorkflowEngine } from "./core/workflow-engine.js";
 import { Debouncer } from "./safety/debouncer.js";
 import { RateLimiter } from "./safety/rate-limiter.js";
 import { CircuitBreaker } from "./safety/circuit-breaker.js";
-import type { ClierConfig, FlattenedConfig, WorkflowItem } from "./config/types.js";
+import type {
+  ClierConfig,
+  FlattenedConfig,
+  WorkflowItem,
+} from "./config/types.js";
 import type { ClierEvent } from "./types/events.js";
 import { createContextLogger } from "./utils/logger.js";
 
@@ -122,9 +126,11 @@ export class Watcher {
         this.config = await loadConfig(configPath);
 
         // Flatten stages into individual pipeline items
-        const { config: flattenedConfig, stageMap, workflows } = flattenPipeline(
-          this.config,
-        );
+        const {
+          config: flattenedConfig,
+          stageMap,
+          workflows,
+        } = flattenPipeline(this.config);
         this.flattenedConfig = flattenedConfig;
         this.stageMap = stageMap;
         this.workflows = workflows;
@@ -161,7 +167,9 @@ export class Watcher {
 
       // Start pipeline (unless paused)
       if (options?.paused) {
-        logger.info("Daemon started in paused mode — no processes auto-started");
+        logger.info(
+          "Daemon started in paused mode — no processes auto-started",
+        );
       } else {
         try {
           await this.orchestrator!.start();
@@ -559,10 +567,12 @@ export class Watcher {
         (p) => p.name === baseName,
       );
       if (pipelineItem?.success_filter) {
-        const logs = event.data as {
-          stdout?: string[];
-          stderr?: string[];
-        } | undefined;
+        const logs = event.data as
+          | {
+              stdout?: string[];
+              stderr?: string[];
+            }
+          | undefined;
         const filter = pipelineItem.success_filter;
         let isSuccess = false;
 

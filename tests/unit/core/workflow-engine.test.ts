@@ -43,9 +43,7 @@ function createWorkflow(overrides?: Partial<WorkflowItem>): WorkflowItem {
   return {
     name: "test-workflow",
     type: "workflow",
-    steps: [
-      { action: "run", process: "backend" },
-    ],
+    steps: [{ action: "run", process: "backend" }],
     ...overrides,
   };
 }
@@ -141,13 +139,15 @@ describe("WorkflowEngine", () => {
       });
 
       // For frontend, also return service so no auto-await
-      vi.mocked(processManager.getStatus).mockImplementation((name: string) => ({
-        name,
-        type: "service",
-        status: "running",
-        uptime: 0,
-        restarts: 0,
-      }));
+      vi.mocked(processManager.getStatus).mockImplementation(
+        (name: string) => ({
+          name,
+          type: "service",
+          status: "running",
+          uptime: 0,
+          restarts: 0,
+        }),
+      );
 
       engine.loadWorkflows([wf]);
       await engine.triggerWorkflow("seq-wf");
@@ -178,20 +178,22 @@ describe("WorkflowEngine", () => {
 
       // Capture the event handler registered for build:success
       let capturedHandler: EventHandlerFn | undefined;
-      vi.mocked(eventHandler.on).mockImplementation((event: string, handler: EventHandlerFn) => {
-        if (event === "build:success") {
-          capturedHandler = handler;
-          // Simulate event arriving immediately
-          Promise.resolve().then(() => {
-            handler({
-              name: "build:success",
-              processName: "build",
-              type: "success",
-              timestamp: Date.now(),
+      vi.mocked(eventHandler.on).mockImplementation(
+        (event: string, handler: EventHandlerFn) => {
+          if (event === "build:success") {
+            capturedHandler = handler;
+            // Simulate event arriving immediately
+            Promise.resolve().then(() => {
+              handler({
+                name: "build:success",
+                processName: "build",
+                type: "success",
+                timestamp: Date.now(),
+              });
             });
-          });
-        }
-      });
+          }
+        },
+      );
 
       const wf = createWorkflow({
         name: "task-wf",
@@ -202,7 +204,10 @@ describe("WorkflowEngine", () => {
       await engine.triggerWorkflow("task-wf");
 
       expect(orchestrator.triggerStage).toHaveBeenCalledWith("build");
-      expect(eventHandler.on).toHaveBeenCalledWith("build:success", expect.any(Function));
+      expect(eventHandler.on).toHaveBeenCalledWith(
+        "build:success",
+        expect.any(Function),
+      );
       expect(capturedHandler).toBeDefined();
     });
 
@@ -248,29 +253,36 @@ describe("WorkflowEngine", () => {
     });
 
     it("should execute 'start' step with await", async () => {
-      vi.mocked(eventHandler.on).mockImplementation((event: string, handler: EventHandlerFn) => {
-        if (event === "backend:ready") {
-          Promise.resolve().then(() => {
-            handler({
-              name: "backend:ready",
-              processName: "backend",
-              type: "custom",
-              timestamp: Date.now(),
+      vi.mocked(eventHandler.on).mockImplementation(
+        (event: string, handler: EventHandlerFn) => {
+          if (event === "backend:ready") {
+            Promise.resolve().then(() => {
+              handler({
+                name: "backend:ready",
+                processName: "backend",
+                type: "custom",
+                timestamp: Date.now(),
+              });
             });
-          });
-        }
-      });
+          }
+        },
+      );
 
       const wf = createWorkflow({
         name: "start-await-wf",
-        steps: [{ action: "start", process: "backend", await: "backend:ready" }],
+        steps: [
+          { action: "start", process: "backend", await: "backend:ready" },
+        ],
       });
 
       engine.loadWorkflows([wf]);
       await engine.triggerWorkflow("start-await-wf");
 
       expect(orchestrator.triggerStage).toHaveBeenCalledWith("backend");
-      expect(eventHandler.on).toHaveBeenCalledWith("backend:ready", expect.any(Function));
+      expect(eventHandler.on).toHaveBeenCalledWith(
+        "backend:ready",
+        expect.any(Function),
+      );
     });
 
     it("should execute 'restart' step - restart when running", async () => {
@@ -305,7 +317,9 @@ describe("WorkflowEngine", () => {
     it("should execute 'emit' step", async () => {
       const wf = createWorkflow({
         name: "emit-wf",
-        steps: [{ action: "emit", event: "custom:event", data: { key: "value" } }],
+        steps: [
+          { action: "emit", event: "custom:event", data: { key: "value" } },
+        ],
       });
 
       engine.loadWorkflows([wf]);
@@ -323,18 +337,20 @@ describe("WorkflowEngine", () => {
     });
 
     it("should execute 'await' step", async () => {
-      vi.mocked(eventHandler.on).mockImplementation((event: string, handler: EventHandlerFn) => {
-        if (event === "build:done") {
-          Promise.resolve().then(() => {
-            handler({
-              name: "build:done",
-              processName: "build",
-              type: "custom",
-              timestamp: Date.now(),
+      vi.mocked(eventHandler.on).mockImplementation(
+        (event: string, handler: EventHandlerFn) => {
+          if (event === "build:done") {
+            Promise.resolve().then(() => {
+              handler({
+                name: "build:done",
+                processName: "build",
+                type: "custom",
+                timestamp: Date.now(),
+              });
             });
-          });
-        }
-      });
+          }
+        },
+      );
 
       const wf = createWorkflow({
         name: "await-wf",
@@ -344,7 +360,10 @@ describe("WorkflowEngine", () => {
       engine.loadWorkflows([wf]);
       await engine.triggerWorkflow("await-wf");
 
-      expect(eventHandler.on).toHaveBeenCalledWith("build:done", expect.any(Function));
+      expect(eventHandler.on).toHaveBeenCalledWith(
+        "build:done",
+        expect.any(Function),
+      );
     });
   });
 
@@ -491,13 +510,15 @@ describe("WorkflowEngine", () => {
     });
 
     it("should evaluate 'all' condition", async () => {
-      vi.mocked(processManager.getStatus).mockImplementation((name: string) => ({
-        name,
-        type: "service" as const,
-        status: "running" as const,
-        uptime: 1000,
-        restarts: 0,
-      }));
+      vi.mocked(processManager.getStatus).mockImplementation(
+        (name: string) => ({
+          name,
+          type: "service" as const,
+          status: "running" as const,
+          uptime: 1000,
+          restarts: 0,
+        }),
+      );
 
       const wf = createWorkflow({
         name: "cond-all",
@@ -525,13 +546,16 @@ describe("WorkflowEngine", () => {
     });
 
     it("should evaluate 'all' condition as false when one fails", async () => {
-      vi.mocked(processManager.getStatus).mockImplementation((name: string) => ({
-        name,
-        type: "service" as const,
-        status: name === "backend" ? ("running" as const) : ("stopped" as const),
-        uptime: 0,
-        restarts: 0,
-      }));
+      vi.mocked(processManager.getStatus).mockImplementation(
+        (name: string) => ({
+          name,
+          type: "service" as const,
+          status:
+            name === "backend" ? ("running" as const) : ("stopped" as const),
+          uptime: 0,
+          restarts: 0,
+        }),
+      );
 
       const wf = createWorkflow({
         name: "cond-all-false",
@@ -554,18 +578,23 @@ describe("WorkflowEngine", () => {
 
       // The step:should-skip emit should NOT have been called (only workflow events)
       const emitCalls = vi.mocked(eventHandler.emit).mock.calls;
-      const stepEmitCalls = emitCalls.filter(([name]) => name === "step:should-skip");
+      const stepEmitCalls = emitCalls.filter(
+        ([name]) => name === "step:should-skip",
+      );
       expect(stepEmitCalls).toHaveLength(0);
     });
 
     it("should evaluate 'any' condition", async () => {
-      vi.mocked(processManager.getStatus).mockImplementation((name: string) => ({
-        name,
-        type: "service" as const,
-        status: name === "backend" ? ("running" as const) : ("stopped" as const),
-        uptime: 0,
-        restarts: 0,
-      }));
+      vi.mocked(processManager.getStatus).mockImplementation(
+        (name: string) => ({
+          name,
+          type: "service" as const,
+          status:
+            name === "backend" ? ("running" as const) : ("stopped" as const),
+          uptime: 0,
+          restarts: 0,
+        }),
+      );
 
       const wf = createWorkflow({
         name: "cond-any",
@@ -625,7 +654,9 @@ describe("WorkflowEngine", () => {
 
   describe("on_failure handling", () => {
     it("should abort workflow on step failure when on_failure is 'abort'", async () => {
-      vi.mocked(orchestrator.triggerStage).mockRejectedValueOnce(new Error("start failed"));
+      vi.mocked(orchestrator.triggerStage).mockRejectedValueOnce(
+        new Error("start failed"),
+      );
 
       // Return service type so no auto-await
       vi.mocked(processManager.getStatus).mockReturnValue({
@@ -650,7 +681,9 @@ describe("WorkflowEngine", () => {
 
       // Second step should not execute
       const emitCalls = vi.mocked(eventHandler.emit).mock.calls;
-      const reachCalls = emitCalls.filter(([name]) => name === "should-not-reach");
+      const reachCalls = emitCalls.filter(
+        ([name]) => name === "should-not-reach",
+      );
       expect(reachCalls).toHaveLength(0);
 
       // Should emit failed event
@@ -661,7 +694,9 @@ describe("WorkflowEngine", () => {
     });
 
     it("should continue to next step when on_failure is 'continue'", async () => {
-      vi.mocked(orchestrator.triggerStage).mockRejectedValueOnce(new Error("start failed"));
+      vi.mocked(orchestrator.triggerStage).mockRejectedValueOnce(
+        new Error("start failed"),
+      );
 
       vi.mocked(processManager.getStatus).mockReturnValue({
         name: "backend",
@@ -691,7 +726,9 @@ describe("WorkflowEngine", () => {
     });
 
     it("should skip remaining steps when on_failure is 'skip_rest'", async () => {
-      vi.mocked(orchestrator.triggerStage).mockRejectedValueOnce(new Error("start failed"));
+      vi.mocked(orchestrator.triggerStage).mockRejectedValueOnce(
+        new Error("start failed"),
+      );
 
       vi.mocked(processManager.getStatus).mockReturnValue({
         name: "backend",
@@ -714,7 +751,9 @@ describe("WorkflowEngine", () => {
       await engine.triggerWorkflow("skip-rest-wf");
 
       const emitCalls = vi.mocked(eventHandler.emit).mock.calls;
-      const reachCalls = emitCalls.filter(([name]) => name === "should-not-reach");
+      const reachCalls = emitCalls.filter(
+        ([name]) => name === "should-not-reach",
+      );
       expect(reachCalls).toHaveLength(0);
 
       // Should emit completed (not failed) since skip_rest doesn't set status to failed
@@ -850,7 +889,9 @@ describe("WorkflowEngine", () => {
 
       // No step should have been executed
       const emitCalls = vi.mocked(eventHandler.emit).mock.calls;
-      const fireCalls = emitCalls.filter(([name]) => name === "should-not-fire");
+      const fireCalls = emitCalls.filter(
+        ([name]) => name === "should-not-fire",
+      );
       expect(fireCalls).toHaveLength(0);
     });
   });

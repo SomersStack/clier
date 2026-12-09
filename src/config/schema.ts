@@ -109,7 +109,9 @@ const stageSchema = z.object({
 /**
  * Schema for workflow conditions (recursive)
  */
-const workflowConditionSchema: z.ZodType<import("./types.js").WorkflowCondition> = z.lazy(() =>
+const workflowConditionSchema: z.ZodType<
+  import("./types.js").WorkflowCondition
+> = z.lazy(() =>
   z.union([
     z.object({
       process: z.string().min(1),
@@ -124,27 +126,29 @@ const workflowConditionSchema: z.ZodType<import("./types.js").WorkflowCondition>
 /**
  * Schema for workflow step
  */
-const workflowStepSchema = z.object({
-  action: z.enum(["run", "stop", "start", "restart", "await", "emit"]),
-  process: z.string().min(1).optional(),
-  event: z.string().min(1).optional(),
-  data: z.record(z.unknown()).optional(),
-  await: z.string().min(1).optional(),
-  timeout_ms: z.number().int().positive().optional(),
-  if: workflowConditionSchema.optional(),
-  on_failure: z.enum(["abort", "continue", "skip_rest"]).optional(),
-}).refine(
-  (step) => {
-    if (step.action === "await" || step.action === "emit") {
-      return !!step.event;
-    }
-    return !!step.process;
-  },
-  {
-    message:
-      "Steps with action 'await' or 'emit' require 'event'; other actions require 'process'",
-  },
-);
+const workflowStepSchema = z
+  .object({
+    action: z.enum(["run", "stop", "start", "restart", "await", "emit"]),
+    process: z.string().min(1).optional(),
+    event: z.string().min(1).optional(),
+    data: z.record(z.unknown()).optional(),
+    await: z.string().min(1).optional(),
+    timeout_ms: z.number().int().positive().optional(),
+    if: workflowConditionSchema.optional(),
+    on_failure: z.enum(["abort", "continue", "skip_rest"]).optional(),
+  })
+  .refine(
+    (step) => {
+      if (step.action === "await" || step.action === "emit") {
+        return !!step.event;
+      }
+      return !!step.process;
+    },
+    {
+      message:
+        "Steps with action 'await' or 'emit' require 'event'; other actions require 'process'",
+    },
+  );
 
 /**
  * Schema for workflow configuration
@@ -156,7 +160,9 @@ const workflowSchema = z.object({
   trigger_on: z.array(z.string()).optional(),
   on_failure: z.enum(["abort", "continue", "skip_rest"]).optional(),
   timeout_ms: z.number().int().positive().optional(),
-  steps: z.array(workflowStepSchema).min(1, "Workflow must have at least one step"),
+  steps: z
+    .array(workflowStepSchema)
+    .min(1, "Workflow must have at least one step"),
 });
 
 /**
@@ -271,7 +277,8 @@ export const configSchema = z
       return true;
     },
     {
-      message: "Pipeline item names must not contain '#' (reserved for instance suffixes)",
+      message:
+        "Pipeline item names must not contain '#' (reserved for instance suffixes)",
     },
   )
   .refine(
@@ -280,7 +287,11 @@ export const configSchema = z
       for (const entry of config.pipeline) {
         if (entry.type === "service" || entry.type === "task") {
           if (entry.allow_duplicates) {
-            if (entry.type !== "task" || !entry.trigger_on || entry.trigger_on.length === 0) {
+            if (
+              entry.type !== "task" ||
+              !entry.trigger_on ||
+              entry.trigger_on.length === 0
+            ) {
               return false;
             }
           }
@@ -288,7 +299,11 @@ export const configSchema = z
         if (entry.type === "stage") {
           for (const step of entry.steps) {
             if (step.allow_duplicates) {
-              if (step.type !== "task" || !step.trigger_on || step.trigger_on.length === 0) {
+              if (
+                step.type !== "task" ||
+                !step.trigger_on ||
+                step.trigger_on.length === 0
+              ) {
                 return false;
               }
             }
@@ -346,8 +361,7 @@ export const configSchema = z
       return true;
     },
     {
-      message:
-        "Workflow steps reference processes not found in the pipeline",
+      message: "Workflow steps reference processes not found in the pipeline",
     },
   );
 

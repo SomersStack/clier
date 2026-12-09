@@ -454,7 +454,10 @@ export class Orchestrator {
     // For allow_duplicates tasks, spawn a new instance instead of throwing
     if (item.allow_duplicates) {
       const instanceName = this.nextInstanceName(stageName);
-      logger.info("Manually triggering stage (new instance)", { stageName, instanceName });
+      logger.info("Manually triggering stage (new instance)", {
+        stageName,
+        instanceName,
+      });
       await this.startProcess(item, undefined, instanceName);
 
       // Track as manually triggered for clear restart functionality
@@ -553,7 +556,11 @@ export class Orchestrator {
     });
 
     try {
-      const processConfig = this.buildProcessConfig(item, triggerEvent, instanceName);
+      const processConfig = this.buildProcessConfig(
+        item,
+        triggerEvent,
+        instanceName,
+      );
       await this.processManager.startProcess(processConfig);
       this.startedProcesses.add(effectiveName);
 
@@ -569,7 +576,9 @@ export class Orchestrator {
       });
 
       // Re-throw with more context
-      throw new Error(`Failed to start process "${effectiveName}": ${errorMsg}`);
+      throw new Error(
+        `Failed to start process "${effectiveName}": ${errorMsg}`,
+      );
     }
   }
 

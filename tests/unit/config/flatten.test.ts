@@ -381,8 +381,11 @@ describe("Workflow extraction", () => {
       createTask("tests", "npm test"),
     ]);
 
-    const { config: flattenedConfig, stageMap, workflows } =
-      flattenPipeline(config);
+    const {
+      config: flattenedConfig,
+      stageMap,
+      workflows,
+    } = flattenPipeline(config);
 
     // Flat items: db + frontend + api (from stage) + tests = 4
     expect(flattenedConfig.pipeline).toHaveLength(4);

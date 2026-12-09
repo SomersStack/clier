@@ -223,13 +223,15 @@ describe("Orchestrator", () => {
       orchestrator.loadPipeline(config);
 
       // After first start, isRunning returns true for frontend
-      mockProcessManager.startProcess = vi.fn().mockImplementation(async (cfg: { name: string }) => {
-        if (cfg.name === "frontend") {
-          (mockProcessManager.isRunning as ReturnType<typeof vi.fn>).mockImplementation(
-            (name: string) => name === "frontend"
-          );
-        }
-      });
+      mockProcessManager.startProcess = vi
+        .fn()
+        .mockImplementation(async (cfg: { name: string }) => {
+          if (cfg.name === "frontend") {
+            (
+              mockProcessManager.isRunning as ReturnType<typeof vi.fn>
+            ).mockImplementation((name: string) => name === "frontend");
+          }
+        });
 
       const event: ClierEvent = {
         name: "backend:ready",
@@ -254,13 +256,15 @@ describe("Orchestrator", () => {
       orchestrator.loadPipeline(config);
 
       // After first start, isRunning returns true for frontend
-      mockProcessManager.startProcess = vi.fn().mockImplementation(async (cfg: { name: string }) => {
-        if (cfg.name === "frontend") {
-          (mockProcessManager.isRunning as ReturnType<typeof vi.fn>).mockImplementation(
-            (name: string) => name === "frontend"
-          );
-        }
-      });
+      mockProcessManager.startProcess = vi
+        .fn()
+        .mockImplementation(async (cfg: { name: string }) => {
+          if (cfg.name === "frontend") {
+            (
+              mockProcessManager.isRunning as ReturnType<typeof vi.fn>
+            ).mockImplementation((name: string) => name === "frontend");
+          }
+        });
 
       const event: ClierEvent = {
         name: "backend:ready",
@@ -274,7 +278,9 @@ describe("Orchestrator", () => {
       expect(mockProcessManager.startProcess).toHaveBeenCalledOnce();
 
       // Frontend exits (crashes, completes, etc.)
-      (mockProcessManager.isRunning as ReturnType<typeof vi.fn>).mockReturnValue(false);
+      (
+        mockProcessManager.isRunning as ReturnType<typeof vi.fn>
+      ).mockReturnValue(false);
 
       // Second trigger — should re-start frontend since it's no longer running
       await orchestrator.handleEvent(event);
@@ -558,13 +564,15 @@ describe("Orchestrator", () => {
       orchestrator.loadPipeline(config);
 
       // Mock: after frontend starts, isRunning returns true for it
-      mockProcessManager.startProcess = vi.fn().mockImplementation(async (cfg: { name: string }) => {
-        if (cfg.name === "frontend") {
-          (mockProcessManager.isRunning as ReturnType<typeof vi.fn>).mockImplementation(
-            (name: string) => name === "frontend"
-          );
-        }
-      });
+      mockProcessManager.startProcess = vi
+        .fn()
+        .mockImplementation(async (cfg: { name: string }) => {
+          if (cfg.name === "frontend") {
+            (
+              mockProcessManager.isRunning as ReturnType<typeof vi.fn>
+            ).mockImplementation((name: string) => name === "frontend");
+          }
+        });
 
       await orchestrator.handleEvent({
         name: "backend:ready",
@@ -841,13 +849,15 @@ describe("Orchestrator", () => {
       ]);
 
       // After first start, isRunning returns true for worker
-      mockProcessManager.startProcess = vi.fn().mockImplementation(async (cfg: { name: string }) => {
-        if (cfg.name === "worker") {
-          (mockProcessManager.isRunning as ReturnType<typeof vi.fn>).mockImplementation(
-            (name: string) => name === "worker"
-          );
-        }
-      });
+      mockProcessManager.startProcess = vi
+        .fn()
+        .mockImplementation(async (cfg: { name: string }) => {
+          if (cfg.name === "worker") {
+            (
+              mockProcessManager.isRunning as ReturnType<typeof vi.fn>
+            ).mockImplementation((name: string) => name === "worker");
+          }
+        });
 
       orchestrator.loadPipeline(config);
 

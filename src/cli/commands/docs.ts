@@ -12,7 +12,12 @@ import chalk from "chalk";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-type DocSubject = "commands" | "pipeline" | "workflows" | "agent-instructions" | "all";
+type DocSubject =
+  | "commands"
+  | "pipeline"
+  | "workflows"
+  | "agent-instructions"
+  | "all";
 
 /**
  * Available documentation subjects with their corresponding files
