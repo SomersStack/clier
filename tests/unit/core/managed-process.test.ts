@@ -10,12 +10,32 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+  vi,
+} from "vitest";
+import {
+  askIsMsysShell,
   findGitBash,
   isMsysShell,
   resolveServiceShell,
 } from "../../../src/core/managed-process.js";
+
+const warn = vi.hoisted(() => vi.fn());
+
+vi.mock("../../../src/utils/logger.js", () => ({
+  createContextLogger: () => ({
+    debug: vi.fn(),
+    info: vi.fn(),
+    error: vi.fn(),
+    warn,
+  }),
+}));
 
 /** A file-exists check that knows only these paths (case-insensitively, as Windows does). */
 function onDisk(...files: string[]): (file: string) => boolean {
@@ -206,6 +226,19 @@ describe("isMsysShell", () => {
         30000,
       );
 
+      it.runIf(gitBash !== undefined)(
+        "ignores the functions exported to bash, one of which could replace a builtin it calls",
+        () => {
+          // What `export -f read` puts in the environment, for every bash it starts
+          process.env["BASH_FUNC_read%%"] = "() {  return 1\n}";
+          try {
+            expect(isMsysShell(gitBash!)).toBe(true);
+          } finally {
+            delete process.env["BASH_FUNC_read%%"];
+          }
+        },
+      );
+
       it("says no for a program that runs the probe and exits 0", () => {
         // cmd.exe ignores -c and exits 0, as WSL's bash does with no /proc/self/winpid
         const sh = path.join(dir, "sh.exe");
@@ -234,4 +267,37 @@ describe("isMsysShell", () => {
       });
     },
   );
+});
+
+describe("askIsMsysShell", () => {
+  const exits = (status: number) => () => ({ status });
+  const YES = 73;
+  const WSL_BASH = `${SYSTEM32}\\bash.exe`;
+  const SHIM = "C:\\Users\\dev\\scoop\\shims\\bash.exe";
+
+  beforeEach(() => {
+    warn.mockClear();
+  });
+
+  it("warns with the probe's exit status when the shell is not MSYS's or Cygwin's", () => {
+    expect(askIsMsysShell(WSL_BASH, exits(0))).toBe(false);
+    expect(askIsMsysShell(SHIM, exits(127))).toBe(false);
+    expect(warn.mock.calls.map(([, meta]) => meta)).toEqual([
+      { shell: WSL_BASH, probeExitStatus: 0 },
+      { shell: SHIM, probeExitStatus: 127 },
+    ]);
+  });
+
+  it("says so when the shell was not asked", () => {
+    expect(askIsMsysShell("bash", exits(YES))).toBe(false);
+    expect(warn.mock.calls.map(([, meta]) => meta)).toEqual([
+      { shell: "bash", probe: expect.stringMatching(/^not run: /) },
+    ]);
+  });
+
+  it("warns about neither an MSYS shell nor cmd.exe", () => {
+    expect(askIsMsysShell(SHIM, exits(YES))).toBe(true);
+    expect(askIsMsysShell(true, exits(YES))).toBe(false);
+    expect(warn).not.toHaveBeenCalled();
+  });
 });

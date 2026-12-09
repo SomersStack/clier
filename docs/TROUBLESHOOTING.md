@@ -395,7 +395,7 @@ $env:CLIER_SHELL = "C:\msys64\usr\bin\bash.exe"
 clier restart
 ```
 
-That bash must be MSYS's or Cygwin's, as Git's is, for what follows to hold. Clier asks the shell, when the daemon first starts a service, and logs a warning if it is not; a shim that runs Git's bash, such as Scoop's, passes. Any other shell, such as WSL's `bash.exe`, gets the command on its command line, and a stop then ends only the shell's Windows process tree. With no bash found, commands run under `cmd.exe`, where POSIX syntax fails.
+That bash must be MSYS's or Cygwin's, as Git's is, for what follows to hold. Clier asks the shell when the daemon first starts a service (or, if the shell does not answer, again at the next start or stop), and if it is not, logs a warning with the exit status the shell answered with; a shim that runs Git's bash, such as Scoop's, passes. Any other shell, such as WSL's `bash.exe`, gets the command on its command line, and a stop then ends only the shell's Windows process tree. With no bash found, commands run under `cmd.exe`, where POSIX syntax fails.
 
 **Daemon socket** -- The daemon listens on a named pipe, `\\.\pipe\clier-<hash>`, in place of `.clier/daemon.sock`. The hash comes from the project's directory as it is on disk (through junctions and symbolic links, ignoring case as Windows paths do), so each project directory has its own pipe and its own daemon, however its path is written. There is no socket file to delete: the pipe exists only while the daemon runs, so the stale-socket steps above do not apply.
 

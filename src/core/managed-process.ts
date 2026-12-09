@@ -90,15 +90,20 @@ function serviceShell(): string | true {
 
 /**
  * The environment for clier's own scripts, the probe and the scan: the daemon's,
- * without BASH_ENV, the file bash runs before any `-c` script. A BASH_ENV file can
- * be slow, end the shell, print, or start a job that keeps the script's output open,
- * and clier's scripts need nothing from it. Services still get it.
+ * without what bash would bring into them from it. That is BASH_ENV, the file bash
+ * runs before any `-c` script, which can be slow, end the shell, print, or start a
+ * job that keeps the script's output open; and the functions exported to bash
+ * (`BASH_FUNC_<name>%%`, or `BASH_FUNC_<name>()` from older bash), one of which
+ * named `read` or `echo` would replace the builtin the scripts call. clier's scripts
+ * need neither, and services still get both. zsh reads its .zshenv all the same
+ * (see {@link winpidLines}).
  */
 function scriptEnv(): NodeJS.ProcessEnv {
   return Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([name]) => name.toUpperCase() !== "BASH_ENV",
-    ),
+    Object.entries(process.env).filter(([name]) => {
+      const upper = name.toUpperCase();
+      return upper !== "BASH_ENV" && !upper.startsWith("BASH_FUNC_");
+    }),
   );
 }
 
@@ -178,6 +183,37 @@ export function isMsysShell(
   return status === MSYS_PROBE_YES;
 }
 
+/**
+ * {@link isMsysShell}, with a warning when the shell is not MSYS's or Cygwin's, unless
+ * it is cmd.exe, which services get when no bash is found. The warning gives the
+ * probe's exit status, which tells why: 0 from a shell that ran the probe and found
+ * no /proc/self/winpid, as WSL's bash does, anything else from one that could not
+ * run it. Or it says the shell was not asked, for not being named by an absolute
+ * path to a POSIX shell.
+ *
+ * @internal Exported for tests.
+ */
+export function askIsMsysShell(
+  shell: string | true,
+  run: (shell: string) => ProbeResult = runMsysProbe,
+): boolean {
+  const probe: { result?: ProbeResult } = {};
+  const msys = isMsysShell(shell, (asked) => (probe.result = run(asked)));
+  if (!msys && typeof shell === "string") {
+    logger.warn(
+      "The service shell is not MSYS's or Cygwin's, as Git's bash is: services get their commands on its command line, and a stop ends only its process tree",
+      probe.result
+        ? { shell, probeExitStatus: probe.result.status }
+        : {
+            shell,
+            probe:
+              "not run: only an absolute path to sh, bash, dash, ksh or zsh is asked",
+          },
+    );
+  }
+  return msys;
+}
+
 let serviceShellIsMsysCache: boolean | undefined;
 
 /**
@@ -185,9 +221,11 @@ let serviceShellIsMsysCache: boolean | undefined;
  *
  * The shell is asked once per daemon, at the first start, and synchronously, so a
  * start still reaches spawn() without waiting and a stop() can never come between.
- * The shell does not change while the daemon runs.
+ * The shell does not change while the daemon runs. If it could not be asked, the
+ * answer is no for now, `meanwhile` says what that means, and the next start or
+ * stop asks again.
  */
-function serviceShellIsMsys(): boolean {
+function serviceShellIsMsys(meanwhile: string): boolean {
   if (serviceShellIsMsysCache !== undefined) {
     return serviceShellIsMsysCache;
   }
@@ -197,20 +235,14 @@ function serviceShellIsMsys(): boolean {
   }
   const shell = serviceShell();
   try {
-    serviceShellIsMsysCache = isMsysShell(shell);
+    serviceShellIsMsysCache = askIsMsysShell(shell);
   } catch (err) {
-    // Not cached: the next start asks again
+    // Not cached: the next start or stop asks again
     logger.warn(
-      "Could not ask the service shell whether it is MSYS's or Cygwin's; starting this service as under any other shell",
+      `Could not ask the service shell whether it is MSYS's or Cygwin's; ${meanwhile}`,
       { shell, error: err instanceof Error ? err.message : String(err) },
     );
     return false;
-  }
-  if (!serviceShellIsMsysCache && typeof shell === "string") {
-    logger.warn(
-      "The service shell is not MSYS's or Cygwin's, as Git's bash is: services get their commands on its command line, and a stop ends only its process tree",
-      { shell },
-    );
   }
   return serviceShellIsMsysCache;
 }
@@ -301,6 +333,8 @@ function isRunning(pid: number): boolean {
  * service's tag in its environment ({@link SERVICE_TAG_VAR}), and a stop also ends
  * each process that MSYS's /proc shows holding that tag, with its tree. /proc lists
  * MSYS processes, and a native program's children are reached through its tree.
+ * Only an MSYS or Cygwin shell is asked to list them, and a shell that could not be
+ * asked whether it is one when the service started is asked again here.
  *
  * Still missed, among others: a process started with the tag taken out of its
  * environment (`env -i`, `unset`), the child of a native program that has exited,
@@ -311,7 +345,11 @@ function isRunning(pid: number): boolean {
 async function killTree(pid: number, tag: string | undefined): Promise<void> {
   const targets = new Set([pid]);
   const shell = serviceShell();
-  if (tag !== undefined && typeof shell === "string") {
+  if (
+    tag !== undefined &&
+    typeof shell === "string" &&
+    serviceShellIsMsys("ending this service's tree only")
+  ) {
     try {
       for (const found of await findTaggedProcesses(shell, tag)) {
         targets.add(found);
@@ -488,7 +526,7 @@ export class ManagedProcess extends EventEmitter {
   private stdoutClosed = false;
   private stderrClosed = false;
   private exitInfo?: { code: number | null; signal: string | null };
-  /** This run's {@link SERVICE_TAG_VAR} value, under an MSYS or Cygwin shell. */
+  /** This run's {@link SERVICE_TAG_VAR} value, on Windows. */
   private serviceTag?: string;
 
   constructor(config: ProcessConfig) {
@@ -594,14 +632,21 @@ export class ManagedProcess extends EventEmitter {
       const shell = serviceShell();
       const env: NodeJS.ProcessEnv = { ...process.env, ...this.config.env };
       let command = this.config.command;
-      // Under Git's bash, or another MSYS or Cygwin shell, the command reaches the
-      // shell through the environment, not the command line (see
-      // SERVICE_COMMAND_VAR), and everything it starts carries this run's tag, which
-      // is how stop() finds it all (see killTree).
+      // On Windows everything a service starts carries this run's tag, which is how
+      // stop() finds it all (see killTree). That holds even when the shell could not
+      // be asked whether it is MSYS's or Cygwin's: the stop asks again. Under Git's
+      // bash, or another MSYS or Cygwin shell, the command also reaches the shell
+      // through the environment, not the command line (see SERVICE_COMMAND_VAR).
       this.serviceTag = undefined;
-      if (serviceShellIsMsys()) {
+      if (isWindows) {
         this.serviceTag = randomUUID();
         env[SERVICE_TAG_VAR] = this.serviceTag;
+      }
+      if (
+        serviceShellIsMsys(
+          "starting this service as under any other shell, and asking again when it is stopped",
+        )
+      ) {
         env[SERVICE_COMMAND_VAR] = command;
         command = `eval "unset ${SERVICE_COMMAND_VAR}; $${SERVICE_COMMAND_VAR}"`;
       }
