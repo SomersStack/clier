@@ -94,11 +94,12 @@ describe("workflows in flight when the watcher stops", () => {
             manual: true,
           },
           {
-            // Takes a second or two to stop on macOS and Linux, where SIGTERM
-            // waits for the sleep in progress and then sleeps again. Windows ends
-            // it at once, but finding and ending its processes takes a moment.
-            // Either way the watcher's stop reaches it while a restart is still
-            // stopping it.
+            // Once it has printed "up", it takes a second or two to stop on
+            // macOS and Linux, where its trap waits for the sleep in progress
+            // and then sleeps again. Before that SIGTERM ends it at once: its
+            // shell has not set the trap yet. Windows has no SIGTERM, and a
+            // stop ends it at once whenever it comes, once finding its
+            // processes has taken its moment.
             name: "slow-to-stop",
             command:
               "trap 'sleep 1; exit 0' TERM; echo up; while :; do sleep 1; done",
@@ -205,26 +206,83 @@ describe("workflows in flight when the watcher stops", () => {
     );
   }, 30000);
 
-  it("a stop leaves no copy running of a service a restart step was stopping", async () => {
-    const manager = watcher.getProcessManager()!;
+  /**
+   * The PIDs slow-to-stop starts with, in order, from now on. A copy still
+   * running when the test has ended is one that no manager tracks or stops.
+   */
+  function startsOfSlowToStop(manager: ProcessManager): number[] {
     const pids: number[] = [];
     manager.on("start", (name: string, pid: number) => {
       if (name === "slow-to-stop") pids.push(pid);
     });
-    // A copy started after the first is one no manager tracks or stops
     onTestFinished(() => {
-      for (const pid of pids.slice(1).filter(isAlive)) {
+      for (const pid of pids.filter(isAlive)) {
         endUntracked(pid);
       }
     });
-    await watcher.triggerStage("slow-to-stop");
+    return pids;
+  }
+
+  /** Settles once the process `name` has printed the line `line` */
+  function printed(
+    manager: ProcessManager,
+    name: string,
+    line: string,
+  ): Promise<void> {
+    return new Promise((resolve) => {
+      manager.on("stdout", (from: string, data: string) => {
+        if (from === name && data.trim() === line) resolve();
+      });
+    });
+  }
+
+  it("a stop leaves no copy running of a service a restart step was stopping", async () => {
+    const manager = watcher.getProcessManager()!;
     const engine = watcher.getWorkflowEngine()!;
+    const pids = startsOfSlowToStop(manager);
+    // Its trap is set by then on macOS and Linux, so the restart is still
+    // stopping it when the watcher's stop reaches it, the case this test is
+    // about. What the test asserts holds without that.
+    const up = printed(manager, "slow-to-stop", "up");
+    await watcher.triggerStage("slow-to-stop");
+    await up;
     const run = engine.triggerWorkflow("restart-slow");
 
     // As clier stop or a reload does, while the step is stopping the service.
     // The stop ends the service too, and the restart then started it again
     // behind the stop: a copy nothing tracked or stopped.
     await watcher.stop();
+    await run;
+
+    // The watcher's stop yields to the event loop while its rate limiter
+    // stops, before the processes' shutdown begins. If the service has ended
+    // by then, as one with a fast stop can, the restart has started it again
+    // and the shutdown stops that copy; if not, the shutdown begins first and
+    // the restart starts nothing (the next test). Which comes first is a race,
+    // so this asserts what holds either way: no copy is left running, and the
+    // managers track nothing.
+    expect(pids.filter(isAlive)).toEqual([]);
+    expect(listed()).toEqual([]);
+    expect(
+      (engine.getStatus("restart-slow") as WorkflowStatus).active?.status,
+    ).toBe("cancelled");
+  }, 30000);
+
+  it("a restart step still stopping its service when the processes shut down does not start it again", async () => {
+    const manager = watcher.getProcessManager()!;
+    const engine = watcher.getWorkflowEngine()!;
+    const pids = startsOfSlowToStop(manager);
+    await watcher.triggerStage("slow-to-stop");
+    const run = engine.triggerWorkflow("restart-slow");
+
+    // As the watcher's stop does, cancel the workflows and shut the processes
+    // down, but without the awaits it makes in between. The step sent its
+    // stop before triggerWorkflow returned, and the manager learns that the
+    // service ended only from the event loop, so the shutdown begins while
+    // the restart is still stopping the service: on every OS, however fast
+    // the service ends, its trap set or not.
+    engine.shutdown();
+    await manager.shutdown();
     await run;
 
     expect(pids).toHaveLength(1);
