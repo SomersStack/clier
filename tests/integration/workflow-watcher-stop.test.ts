@@ -5,11 +5,20 @@
  * The watcher's stop ends the processes, a stop fails a step waiting for the
  * stopped process's event, and that step's on_failure used to run the next
  * step, or the workflow its `<name>:failed` triggers. Either started a process
- * that the stop had already passed, and that nothing then stopped. Real
+ * that the stop had already passed, and that nothing then stopped. So did a
+ * restart step that was stopping its process when the watcher stopped. Real
  * Watcher, real processes.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import {
+  describe,
+  it,
+  expect,
+  beforeEach,
+  afterEach,
+  onTestFinished,
+} from "vitest";
+import { execFileSync } from "child_process";
 import { mkdtemp, writeFile, rm } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
@@ -21,6 +30,31 @@ import type { WorkflowStatus } from "../../src/core/workflow-engine.js";
 const WORKFLOW_TIMEOUT_MS = 60000;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** End a process that no manager tracks, and what it started */
+function endUntracked(pid: number): void {
+  try {
+    if (process.platform === "win32") {
+      execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+    } else {
+      process.kill(pid, "SIGKILL");
+    }
+  } catch {
+    // It ended meanwhile
+  }
+}
 
 describe("workflows in flight when the watcher stops", () => {
   let tempDir: string;
@@ -60,6 +94,18 @@ describe("workflows in flight when the watcher stops", () => {
             manual: true,
           },
           {
+            // Takes a second or two to stop on macOS and Linux, where SIGTERM
+            // waits for the sleep in progress and then sleeps again. Windows ends
+            // it at once, but finding and ending its processes takes a moment.
+            // Either way the watcher's stop reaches it while a restart is still
+            // stopping it.
+            name: "slow-to-stop",
+            command:
+              "trap 'sleep 1; exit 0' TERM; echo up; while :; do sleep 1; done",
+            type: "service",
+            manual: true,
+          },
+          {
             name: "wait-then-start",
             type: "workflow",
             manual: true,
@@ -82,6 +128,13 @@ describe("workflows in flight when the watcher stops", () => {
             type: "workflow",
             trigger_on: ["wait:failed"],
             steps: [{ action: "start", process: "late" }],
+          },
+          {
+            name: "restart-slow",
+            type: "workflow",
+            manual: true,
+            timeout_ms: WORKFLOW_TIMEOUT_MS,
+            steps: [{ action: "restart", process: "slow-to-stop" }],
           },
         ],
       }),
@@ -150,5 +203,42 @@ describe("workflows in flight when the watcher stops", () => {
     expect((engine.getStatus("wait") as WorkflowStatus).active?.status).toBe(
       "cancelled",
     );
+  }, 30000);
+
+  it("a stop leaves no copy running of a service a restart step was stopping", async () => {
+    const manager = watcher.getProcessManager()!;
+    const pids: number[] = [];
+    manager.on("start", (name: string, pid: number) => {
+      if (name === "slow-to-stop") pids.push(pid);
+    });
+    // A copy started after the first is one no manager tracks or stops
+    onTestFinished(() => {
+      for (const pid of pids.slice(1).filter(isAlive)) {
+        endUntracked(pid);
+      }
+    });
+    await watcher.triggerStage("slow-to-stop");
+    const engine = watcher.getWorkflowEngine()!;
+    const run = engine.triggerWorkflow("restart-slow");
+
+    // As clier stop or a reload does, while the step is stopping the service.
+    // The stop ends the service too, and the restart then started it again
+    // behind the stop: a copy nothing tracked or stopped.
+    await watcher.stop();
+    await run;
+
+    expect(pids).toHaveLength(1);
+    expect(
+      (engine.getStatus("restart-slow") as WorkflowStatus).active,
+    ).toMatchObject({
+      status: "cancelled",
+      steps: [
+        {
+          status: "failed",
+          error:
+            'Process "slow-to-stop" not started: the process manager shut down',
+        },
+      ],
+    });
   }, 30000);
 });

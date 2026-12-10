@@ -414,6 +414,113 @@ describe("ProcessManager", () => {
       expect(result.stopped).toContain("extra");
       expect(result.failed).toHaveLength(0);
     });
+
+    describe("once it has begun, nothing starts", () => {
+      // It stops each process once and then empties the list, so a process that
+      // started behind it ran with nothing to track or stop it
+
+      /** The PIDs `name` started with, in order, from now on */
+      function startsOf(name: string): number[] {
+        const pids: number[] = [];
+        manager.on("start", (n, pid) => {
+          if (n === name) pids.push(pid);
+        });
+        return pids;
+      }
+
+      it.each<[string, string[] | undefined]>([
+        ["first, in the order it was given", ["restarting"]],
+        ["with the rest", undefined],
+      ])(
+        "a restart in progress stops its process and does not start it again (stopped %s)",
+        async (_case, order) => {
+          const pids = startsOf("restarting");
+          await manager.startProcess({
+            name: "restarting",
+            command: "sleep 10",
+            type: "service",
+          });
+
+          // A workflow's restart step, or clier service restart, as clier stop or
+          // a reload begins: the restart is still stopping the process when the
+          // shutdown stops it too
+          const restart = manager.restartProcess("restarting").then(
+            () => "started again",
+            (err: Error) => err.message,
+          );
+          await manager.shutdown(2000, order);
+
+          expect(await restart).toBe(
+            'Process "restarting" not started: the process manager shut down',
+          );
+          expect(pids).toHaveLength(1);
+        },
+        10000,
+      );
+
+      it("a pending restart does not start its process while another stops", async () => {
+        manager.on("error", () => {
+          // Max restarts exceeded, when it restarts
+        });
+        const starts: string[] = [];
+        manager.on("start", (name) => starts.push(name));
+        // Its stop takes the whole timeout on macOS and Linux, where it ignores
+        // SIGTERM. Windows has no SIGTERM, but ending a tree takes far longer
+        // than the 20 ms restart there too.
+        await manager.startProcess({
+          name: "slow-to-stop",
+          command: "trap '' TERM; while :; do sleep 1; done",
+          type: "service",
+        });
+        const restartPending = new Promise<void>((resolve) => {
+          manager.on("restart", (name) => {
+            if (name === "crashing") resolve();
+          });
+        });
+        await manager.startProcess({
+          name: "crashing",
+          command: "exit 1",
+          type: "service",
+          restart: { enabled: true, maxRetries: 2, delay: 20 },
+        });
+        await restartPending;
+
+        await manager.shutdown(1000);
+
+        expect(starts).toEqual(["slow-to-stop", "crashing"]);
+      }, 10000);
+
+      it("startProcess throws, while it stops processes and after", async () => {
+        await manager.startProcess({
+          name: "running",
+          command: "sleep 10",
+          type: "service",
+        });
+
+        // As clier service start, clier service add or a trigger can, then
+        const shutdown = manager.shutdown(2000);
+        await expect(
+          manager.startProcess({
+            name: "during",
+            command: "sleep 10",
+            type: "service",
+          }),
+        ).rejects.toThrow(
+          'Process "during" not started: the process manager shut down',
+        );
+        await shutdown;
+        await expect(
+          manager.startProcess({
+            name: "after",
+            command: "sleep 10",
+            type: "service",
+          }),
+        ).rejects.toThrow(
+          'Process "after" not started: the process manager shut down',
+        );
+        expect(manager.listProcesses()).toEqual([]);
+      }, 10000);
+    });
   });
 
   describe("auto-restart for services", () => {

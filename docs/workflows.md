@@ -104,7 +104,7 @@ A restart is not a stop for this purpose: the step goes on waiting for the resta
 
 ### When Clier Stops
 
-`clier stop`, `clier restart` and `clier reload`, given no service name, cancel every running workflow before they stop any process. A workflow cancelled this way takes no further step, its `on_failure` does not apply, and it emits no event, not even `<name>:cancelled`, so it triggers nothing. Run it again once the pipeline is back.
+`clier stop`, `clier restart` and `clier reload`, given no service name, cancel every running workflow before they stop any process. A workflow cancelled this way takes no further step, its `on_failure` does not apply, and it emits no event, not even `<name>:cancelled`, so it triggers nothing. A `restart` step that is still stopping its process does not start it again: the process stays stopped with the rest, and the step fails with `Process "<name>" not started: the process manager shut down`. Run the workflow again once the pipeline is back.
 
 ## Conditions
 

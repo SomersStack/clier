@@ -522,6 +522,8 @@ export class ManagedProcess extends EventEmitter {
   private lastSignal?: string;
   private restartTimer?: NodeJS.Timeout;
   private stopRequested = false;
+  /** Set by close(): the process never starts again */
+  private closed = false;
   private lastCompletedAt?: number;
   private _completionStatus?: "success" | "failed";
 
@@ -620,8 +622,15 @@ export class ManagedProcess extends EventEmitter {
 
   /**
    * Start the process
+   *
+   * @throws Error once {@link close} was called
    */
   async start(): Promise<void> {
+    if (this.closed) {
+      throw new Error(
+        `Process "${this.config.name}" not started: the process manager shut down`,
+      );
+    }
     if (this._status === "running") {
       logger.warn("Process already running", { name: this.config.name });
       return;
@@ -708,6 +717,22 @@ export class ManagedProcess extends EventEmitter {
    */
   preventRestart(): void {
     this.stopRequested = true;
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = undefined;
+    }
+  }
+
+  /**
+   * Never start again. start() throws from now on, so a restart in progress
+   * stops the process and does not start it, and no restart is scheduled; one
+   * that is pending is cancelled, though the process still counts as waiting
+   * to restart until a stop ends that. ProcessManager.shutdown() closes each
+   * process before it stops any. Unlike a stop, this ends nothing and emits no
+   * event.
+   */
+  close(): void {
+    this.closed = true;
     if (this.restartTimer) {
       clearTimeout(this.restartTimer);
       this.restartTimer = undefined;
@@ -1024,6 +1049,11 @@ export class ManagedProcess extends EventEmitter {
       return false;
     }
 
+    // Nor once closed: the restart could not start it
+    if (this.closed) {
+      return false;
+    }
+
     // Tasks don't auto-restart
     if (this.config.type === "task") {
       return false;
@@ -1080,8 +1110,9 @@ export class ManagedProcess extends EventEmitter {
     this.restartTimer = setTimeout(() => {
       this.restartTimer = undefined;
       // A stop while it waited cancels the restart, even one that came before
-      // this timer was set, from a listener of the restart event
-      if (this.stopRequested) {
+      // this timer was set, from a listener of the restart event. So does a
+      // close, after which start() throws.
+      if (this.stopRequested || this.closed) {
         return;
       }
       this.start().catch((err) => {

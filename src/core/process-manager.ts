@@ -77,6 +77,9 @@ export interface ProcessManagerEvents {
 export class ProcessManager extends EventEmitter {
   private processes = new Map<string, ManagedProcess>();
 
+  /** Set when shutdown() begins: from then on the manager starts nothing */
+  private shutDown = false;
+
   constructor() {
     super();
   }
@@ -86,6 +89,7 @@ export class ProcessManager extends EventEmitter {
    *
    * @param config - Process configuration
    * @throws Error if process with same name already exists
+   * @throws Error once shutdown() has begun (see there)
    *
    * @example
    * ```ts
@@ -98,6 +102,12 @@ export class ProcessManager extends EventEmitter {
    * ```
    */
   async startProcess(config: ProcessConfig): Promise<void> {
+    if (this.shutDown) {
+      throw new Error(
+        `Process "${config.name}" not started: the process manager shut down`,
+      );
+    }
+
     // Check if process already exists
     if (this.processes.has(config.name)) {
       const existing = this.processes.get(config.name)!;
@@ -158,6 +168,8 @@ export class ProcessManager extends EventEmitter {
    * @param name - Process name
    * @param force - If true, use SIGKILL for the stop phase (default: false)
    * @throws Error if process not found
+   * @throws Error if shutdown() begins before the process starts again: it
+   *               stays stopped
    *
    * @example
    * ```ts
@@ -314,6 +326,12 @@ export class ProcessManager extends EventEmitter {
   /**
    * Graceful shutdown of all processes
    *
+   * From the moment it begins the manager starts nothing: startProcess() throws,
+   * a restart in progress (restartProcess, a workflow's restart step) stops its
+   * process and does not start it again, and no restart timer starts one.
+   * Otherwise a process could start after the stops below had passed it, and
+   * clearing the list would leave it running with nothing to track or stop it.
+   *
    * @param timeout - Timeout for graceful shutdown per process (default: 5000ms)
    * @param reverseOrder - When provided, stop these processes sequentially in order,
    *                       then stop any remaining in parallel
@@ -330,6 +348,11 @@ export class ProcessManager extends EventEmitter {
     timeout = 5000,
     reverseOrder?: string[],
   ): Promise<ShutdownResult> {
+    this.shutDown = true;
+    for (const p of this.processes.values()) {
+      p.close();
+    }
+
     logger.info("Shutting down all processes", {
       count: this.processes.size,
       reverseOrder,
@@ -381,8 +404,8 @@ export class ProcessManager extends EventEmitter {
     await Promise.all(stopPromises);
 
     // A process that exited and waits to restart is not running, so nothing above
-    // stopped it. Cancel its restart, or it would start again after the shutdown,
-    // no longer tracked here.
+    // stopped it. close() cancelled its restart; the stop marks it stopped, as
+    // any stop of a pending restart does.
     for (const p of this.processes.values()) {
       if (p.isRestartPending) {
         await p.stop();
