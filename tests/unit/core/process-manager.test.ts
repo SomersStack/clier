@@ -464,14 +464,24 @@ describe("ProcessManager", () => {
         });
         const starts: string[] = [];
         manager.on("start", (name) => starts.push(name));
-        // Its stop takes the whole timeout on macOS and Linux, where it ignores
-        // SIGTERM. Windows has no SIGTERM, but ending a tree takes far longer
-        // than the 20 ms restart there too.
+        // Its stop takes the whole timeout on macOS and Linux once it has
+        // printed "up": its shell ignores SIGTERM from then on, so the 20 ms
+        // restart comes due during the stop. A SIGTERM before that could end
+        // it before the restart came due, and the test would then pass even
+        // where a shutdown that has begun does not refuse a start. Windows has
+        // no SIGTERM, but ending a tree takes far longer than the 20 ms
+        // restart there too.
+        const up = new Promise<void>((resolve) => {
+          manager.on("stdout", (name, data: string) => {
+            if (name === "slow-to-stop" && data.trim() === "up") resolve();
+          });
+        });
         await manager.startProcess({
           name: "slow-to-stop",
-          command: "trap '' TERM; while :; do sleep 1; done",
+          command: "trap '' TERM; echo up; while :; do sleep 1; done",
           type: "service",
         });
+        await up;
         const restartPending = new Promise<void>((resolve) => {
           manager.on("restart", (name) => {
             if (name === "crashing") resolve();
