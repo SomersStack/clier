@@ -1046,6 +1046,88 @@ describe("WorkflowEngine", () => {
         'Timeout waiting for event "backend:ready"',
       );
     });
+
+    describe("of two that emit the event", () => {
+      // Neither runs, as the mocked process manager says of every process
+      beforeEach(() => {
+        vi.mocked(eventHandler.emittersOf).mockImplementation(
+          (event: string) => (event === "app:ready" ? ["blue", "green"] : []),
+        );
+        engine.loadWorkflows([
+          createWorkflow({
+            name: "two-emitters-wf",
+            steps: [{ action: "await", event: "app:ready" }],
+          }),
+        ]);
+      });
+
+      it("keeps waiting for the other, though it has not started", async () => {
+        let deliver: EventHandlerFn | undefined;
+        vi.mocked(eventHandler.on).mockImplementation(
+          (event: string, handler: EventHandlerFn) => {
+            if (event === "app:ready") deliver = handler;
+          },
+        );
+        const run = engine.triggerWorkflow("two-emitters-wf");
+        await settle();
+
+        (processManager as unknown as EventEmitter).emit("stopped", "blue");
+        await settle();
+        await settle();
+        expect(runOf("two-emitters-wf")?.status).toBe("running");
+
+        deliver!({
+          name: "app:ready",
+          processName: "green",
+          type: "custom",
+          timestamp: Date.now(),
+        });
+        await run;
+        expect(runOf("two-emitters-wf")?.status).toBe("completed");
+      });
+
+      it("fails the step once both have been stopped", async () => {
+        const run = engine.triggerWorkflow("two-emitters-wf");
+        await settle();
+
+        (processManager as unknown as EventEmitter).emit("stopped", "blue");
+        await settle();
+        await settle();
+        expect(runOf("two-emitters-wf")?.status).toBe("running");
+
+        (processManager as unknown as EventEmitter).emit("stopped", "green");
+        await run;
+        expect(runOf("two-emitters-wf")).toMatchObject({
+          status: "failed",
+          error: expect.stringContaining(
+            '"blue" and "green" were stopped before any of them emitted "app:ready"',
+          ),
+        });
+      });
+    });
+
+    it("keeps waiting for an event a workflow's emit step sends", async () => {
+      engine.loadWorkflows([
+        createWorkflow({
+          name: "awaiting-wf",
+          steps: [{ action: "await", event: "backend:ready", timeout_ms: 200 }],
+        }),
+        createWorkflow({
+          name: "announcing-wf",
+          manual: true,
+          steps: [{ action: "emit", event: "backend:ready" }],
+        }),
+      ]);
+      const run = engine.triggerWorkflow("awaiting-wf");
+      await settle();
+
+      (processManager as unknown as EventEmitter).emit("stopped", "backend");
+      await run;
+
+      expect(runOf("awaiting-wf")?.error).toContain(
+        'Timeout waiting for event "backend:ready"',
+      );
+    });
   });
 
   describe("shutdown", () => {

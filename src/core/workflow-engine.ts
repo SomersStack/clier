@@ -68,6 +68,16 @@ interface WorkflowRun {
 /** How long to retain completed run status for polling (30 seconds) */
 const COMPLETED_RUN_RETENTION_MS = 30_000;
 
+/** Why a wait failed once stops had ended every process that emits its event */
+function stoppedBeforeEmitting(emitters: string[], eventName: string): string {
+  const names = emitters.map((name) => `"${name}"`);
+  if (names.length === 1) {
+    return `${names[0]} was stopped before it emitted "${eventName}"`;
+  }
+  const list = `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `${list} were stopped before any of them emitted "${eventName}"`;
+}
+
 export class WorkflowEngine {
   private workflows = new Map<string, WorkflowItem>();
   private activeRuns = new Map<string, WorkflowRun>();
@@ -501,9 +511,15 @@ export class WorkflowEngine {
       const timeout = timeoutMs ?? 0;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let settled = false;
-      // The processes that emit the event. Once stops have ended all of them, it
-      // cannot come, and the step fails rather than wait for a timeout.
+      // The processes that emit the event. Once each has been stopped during the
+      // wait, and none runs again, it cannot come from them, and the step fails
+      // rather than wait for a timeout. A workflow's emit step can still send
+      // it, so stops do not end a wait for an event one emits.
       const emitters = this.eventHandler.emittersOf(eventName);
+      const emittedByWorkflow = [...this.workflows.values()].some((wf) =>
+        wf.steps.some((s) => s.action === "emit" && s.event === eventName),
+      );
+      const stoppedEmitters = new Set<string>();
 
       const cleanup = () => {
         settled = true;
@@ -528,14 +544,18 @@ export class WorkflowEngine {
         if (!emitters.includes(stopped)) {
           return;
         }
+        stoppedEmitters.add(stopped);
         // Judge once this stop is over: a restart starts the process again
         // straight after it, and keeps the step waiting
         setImmediate(() => {
           if (settled) {
             return;
           }
+          // A process no stop reached during the wait can still emit, even one
+          // not started yet, as can one that runs again or waits to restart
           const canStillEmit = emitters.some(
             (name) =>
+              !stoppedEmitters.has(name) ||
               this.processManager.isAnyInstanceRunning(name) ||
               this.processManager.isAnyInstanceRestartPending(name),
           );
@@ -543,11 +563,7 @@ export class WorkflowEngine {
             return;
           }
           cleanup();
-          reject(
-            new Error(
-              `"${stopped}" was stopped before it emitted "${eventName}"`,
-            ),
-          );
+          reject(new Error(stoppedBeforeEmitting(emitters, eventName)));
         });
       };
 
@@ -558,7 +574,7 @@ export class WorkflowEngine {
 
       signal.addEventListener("abort", onAbort);
       this.eventHandler.on(eventName, handler);
-      if (emitters.length > 0) {
+      if (emitters.length > 0 && !emittedByWorkflow) {
         this.stopWatchers.add(onStopped);
       }
 

@@ -98,9 +98,9 @@ Key properties:
 
 ### When the Awaited Process Is Stopped
 
-A step that waits for an event fails, without waiting for its timeout, once every process that emits the event has been stopped: by `clier service stop`, a workflow's `stop` step, or anything else that stops it. The event can no longer come. The processes that emit an event are the one whose built-in event it is (`<name>:success`, `<name>:crashed`, `<name>:error`) and each one whose `on_stdout` patterns emit it. A stop emits no `<name>:crashed`, so this is also what ends a wait for a crash when the process is stopped instead.
+A step that waits for an event fails, without waiting for its timeout, once each process that emits the event has been stopped while the step waited (by `clier service stop`, a workflow's `stop` step, or anything else that stops it) and none of them is running again or waiting to restart. The processes that emit an event are the one whose built-in event it is (`<name>:success`, `<name>:crashed`, `<name>:error`) and each one whose `on_stdout` patterns emit it. One that has not been stopped during the wait keeps the step waiting, even if it has not started yet. A stop emits no `<name>:crashed`, so this is also what ends a wait for a crash when the process is stopped instead.
 
-A restart is not a stop for this purpose: the step goes on waiting for the restarted process. Neither is a stop that came before the step began to wait. Nor are the stops of `clier stop` and `clier reload`, which cancel the workflow first (see [When Clier Stops](#when-clier-stops)). The step's `on_failure` decides what happens next, as for any failed step.
+A restart is not a stop for this purpose: the step goes on waiting for the restarted process. Neither is a stop that came before the step began to wait. Nor are the stops of `clier stop` and `clier reload`, which cancel the workflow first (see [When Clier Stops](#when-clier-stops)). Stops never end a wait for an event that a workflow's `emit` step sends, since that workflow can still send it. `clier emit` can send any event as well, but a step does not keep waiting for that once the processes that emit its event have been stopped. The step's `on_failure` decides what happens next, as for any failed step.
 
 ### When Clier Stops
 

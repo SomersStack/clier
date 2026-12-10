@@ -1,6 +1,7 @@
 /**
  * Integration tests: a workflow step that waits for an event a stopped process
- * would have emitted ends, rather than waiting for the workflow's timeout.
+ * would have emitted ends, rather than waiting for the workflow's timeout,
+ * unless another process that emits it has not been stopped.
  *
  * A stop emits no `<name>:crashed`, so an await on that event, which a stop
  * used to end, now has to be ended this way. Real Watcher, real processes.
@@ -67,9 +68,30 @@ describe("workflow await on a stopped process", () => {
               on_crash: true,
             },
           },
+          {
+            // Emits app:ready, as green does, but never prints it
+            name: "blue",
+            command: "echo booting; while :; do sleep 1; done",
+            type: "service",
+            events: {
+              on_stdout: [{ pattern: "^READY$", emit: "app:ready" }],
+              on_stderr: false,
+            },
+          },
+          {
+            name: "green",
+            command: "echo READY; while :; do sleep 1; done",
+            type: "service",
+            manual: true,
+            events: {
+              on_stdout: [{ pattern: "^READY$", emit: "app:ready" }],
+              on_stderr: false,
+            },
+          },
           awaitWorkflow("await-crash", "svc:crashed"),
           awaitWorkflow("await-ready", "svc:ready"),
           awaitWorkflow("await-failing", "failing:up"),
+          awaitWorkflow("await-app-ready", "app:ready"),
         ],
       }),
     );
@@ -153,5 +175,18 @@ describe("workflow await on a stopped process", () => {
         '"failing" was stopped before it emitted "failing:up"',
       ),
     });
+  }, 30000);
+
+  it("a stop leaves the await to a process that emits the event and has not started", async () => {
+    const run = watcher.getWorkflowEngine()!.triggerWorkflow("await-app-ready");
+
+    await watcher.getProcessManager()!.stopProcess("blue");
+    await sleep(500);
+    expect(lastRun("await-app-ready")?.status).toBe("running");
+
+    await watcher.triggerStage("green");
+
+    expect(await endsSoon(run)).toBe(true);
+    expect(lastRun("await-app-ready")?.status).toBe("completed");
   }, 30000);
 });

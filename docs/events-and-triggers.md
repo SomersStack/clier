@@ -48,7 +48,7 @@ The flow works like this: a process writes to stdout or exits → clier matches 
 Notes:
 - `:success` and `:crashed` are mutually exclusive — a process exit produces one or the other, never both.
 - A process that clier stops (`clier service stop`, a restart, a workflow `stop` step) did not crash, whatever it exits with: its exit emits no `:crashed` and does not count toward the circuit breaker.
-- A workflow step that waits for an event fails once every process that emits the event has been stopped, rather than waiting for its timeout. See [When the Awaited Process Is Stopped](workflows.md#when-the-awaited-process-is-stopped).
+- A workflow step that waits for an event fails once each process that emits the event has been stopped while it waited, rather than waiting for its timeout. See [When the Awaited Process Is Stopped](workflows.md#when-the-awaited-process-is-stopped).
 - Services with `restart: "always"` that exit with code 0 do **not** emit `:success` (they restart instead).
 
 ## Emitting Events
