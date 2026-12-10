@@ -448,7 +448,7 @@ describe("ProcessManager", () => {
       expect(attempt).toBe(1);
     }, 10000);
 
-    describe("a stop while a restart is pending", () => {
+    describe("while a restart is pending", () => {
       const restartDelay = 300;
 
       /**
@@ -534,6 +534,24 @@ describe("ProcessManager", () => {
         await pastTheRestart();
 
         expect(svc.starts()).toBe(1);
+      }, 10000);
+
+      it("startProcess cancels it, and only the new copy runs", async () => {
+        // As clier service start, a workflow's start or restart step and a
+        // pipeline trigger do. Otherwise the old copy starts again beside the
+        // new one, no longer tracked.
+        const svc = await startFailingService("pending-start");
+        await svc.restarted;
+
+        await manager.startProcess({
+          name: "pending-start",
+          command: "sleep 10",
+          type: "service",
+        });
+        await pastTheRestart();
+
+        expect(svc.starts()).toBe(2);
+        expect(manager.getStatus("pending-start")?.status).toBe("running");
       }, 10000);
     });
 

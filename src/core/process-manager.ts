@@ -104,6 +104,9 @@ export class ProcessManager extends EventEmitter {
       if (existing.isRunning) {
         throw new Error(`Process "${config.name}" is already running`);
       }
+      // Cancel a restart the old one waits for, or it would start again beside
+      // the new one, no longer tracked here
+      existing.preventRestart();
       // Remove stopped process to allow restart with new config
       this.processes.delete(config.name);
     }
