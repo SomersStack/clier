@@ -223,6 +223,12 @@ export class WorkflowEngine {
 
   /**
    * Cancel a running workflow
+   *
+   * It takes no further step. A step waiting for an event stops waiting, and
+   * one that is stopping or starting a process finishes that first. The run
+   * ends as cancelled, whatever that step does: it emits `<name>:cancelled`
+   * and nothing else, and no `on_failure` applies, not even the default
+   * "abort", which would emit `<name>:failed` and start what triggers on it.
    */
   async cancelWorkflow(name: string): Promise<void> {
     const run = this.activeRuns.get(name);
@@ -230,9 +236,10 @@ export class WorkflowEngine {
       throw new Error(`Workflow "${name}" is not running`);
     }
 
-    run.abortController.abort();
+    // Before the abort, which fails the step in progress
     run.status.status = "cancelled";
     run.status.completedAt = Date.now();
+    run.abortController.abort();
 
     // Emit cancelled event
     this.emitWorkflowEvent(name, "cancelled");
@@ -359,9 +366,10 @@ export class WorkflowEngine {
           stepState.error =
             error instanceof Error ? error.message : String(error);
 
-          if (this.shutDown) {
-            // Cancelled by shutdown(): no on_failure, which could run another
-            // step or emit <name>:failed
+          if (status.status === "cancelled") {
+            // Cancelled, by cancelWorkflow() or shutdown(), whatever failed the
+            // step: no on_failure, which could run another step or emit
+            // <name>:failed, and start what triggers on it
             for (let j = i + 1; j < wf.steps.length; j++) {
               status.steps[j]!.status = "skipped";
             }

@@ -152,8 +152,8 @@ Workflows emit lifecycle events through the normal event system:
 |-------|------|
 | `<name>:started` | Workflow begins execution |
 | `<name>:completed` | All steps finished successfully |
-| `<name>:failed` | Workflow failed (step failure with `abort`) |
-| `<name>:cancelled` | Workflow was manually cancelled |
+| `<name>:failed` | Workflow failed (step failure with `abort`). Never emitted for a cancelled workflow |
+| `<name>:cancelled` | Workflow was cancelled with `clier workflow cancel` ([Cancel a running workflow](#cancel-a-running-workflow)) |
 
 These events can be used as `trigger_on` for other pipeline items or workflows, enabling workflow chaining.
 
@@ -226,6 +226,8 @@ clier status                   # includes workflow section
 ```bash
 clier workflow cancel <name>
 ```
+
+The workflow takes no further step. A step waiting for an event stops waiting, and shows as failed with the error `Workflow cancelled`; a step that is stopping or starting a process finishes that first. Whatever that step does, the workflow ends as cancelled: it emits `<name>:cancelled` and nothing else, and no `on_failure` applies, not even the default `abort`. So a cancel never emits `<name>:failed`, and never starts what triggers on it, such as a rollback.
 
 ## Examples
 

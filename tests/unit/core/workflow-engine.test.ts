@@ -822,6 +822,83 @@ describe("WorkflowEngine", () => {
         'Workflow "nonexistent" is not running',
       );
     });
+
+    // A cancel used to fail the step waiting for an event, and with "abort",
+    // the default, the run then ended as failed too: it emitted <name>:failed
+    // after <name>:cancelled, starting what triggers on it, a rollback say
+    it.each(["abort", "continue", "skip_rest"] as const)(
+      "ends the run as cancelled, which takes no further step and emits only <name>:cancelled (on_failure %s)",
+      async (onFailure) => {
+        engine.loadWorkflows([
+          createWorkflow({
+            name: "cancelled-wf",
+            on_failure: onFailure,
+            steps: [
+              { action: "await", event: "never:arriving" },
+              { action: "start", process: "frontend" },
+            ],
+          }),
+        ]);
+        const run = engine.triggerWorkflow("cancelled-wf");
+
+        await engine.cancelWorkflow("cancelled-wf");
+        await run;
+
+        expect(orchestrator.triggerStage).not.toHaveBeenCalled();
+        expect(vi.mocked(eventHandler.emit).mock.calls.map(([e]) => e)).toEqual(
+          ["cancelled-wf:started", "cancelled-wf:cancelled"],
+        );
+        expect(
+          (engine.getStatus("cancelled-wf") as WorkflowStatus).active,
+        ).toMatchObject({
+          status: "cancelled",
+          steps: [
+            { status: "failed", error: "Workflow cancelled" },
+            { status: "skipped" },
+          ],
+        });
+      },
+    );
+
+    it("ends the run as cancelled when the step in progress then fails on its own", async () => {
+      // A restart step, cancelled while it stops its process, whose start fails
+      let failRestart!: (err: Error) => void;
+      vi.mocked(processManager.isRunning).mockReturnValue(true);
+      vi.mocked(processManager.restartProcess).mockReturnValue(
+        new Promise<void>((_resolve, reject) => {
+          failRestart = reject;
+        }),
+      );
+      engine.loadWorkflows([
+        createWorkflow({
+          name: "restarting-wf",
+          steps: [
+            { action: "restart", process: "backend" },
+            { action: "start", process: "frontend" },
+          ],
+        }),
+      ]);
+      const run = engine.triggerWorkflow("restarting-wf");
+
+      await engine.cancelWorkflow("restarting-wf");
+      failRestart(new Error("spawn bash ENOENT"));
+      await run;
+
+      expect(orchestrator.triggerStage).not.toHaveBeenCalled();
+      expect(vi.mocked(eventHandler.emit).mock.calls.map(([e]) => e)).toEqual([
+        "restarting-wf:started",
+        "restarting-wf:cancelled",
+      ]);
+      expect(
+        (engine.getStatus("restarting-wf") as WorkflowStatus).active,
+      ).toMatchObject({
+        status: "cancelled",
+        steps: [
+          { status: "failed", error: "spawn bash ENOENT" },
+          { status: "skipped" },
+        ],
+      });
+    });
   });
 
   describe("Reject triggering an already-running workflow", () => {
