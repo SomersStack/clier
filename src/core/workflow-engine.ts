@@ -77,6 +77,9 @@ export class WorkflowEngine {
   /** The awaits in progress, each told the name of every process a stop ends */
   private stopWatchers = new Set<(processName: string) => void>();
 
+  /** Set by shutdown(): no workflow runs from then on */
+  private shutDown = false;
+
   constructor(
     private processManager: ProcessManager,
     private eventHandler: EventHandler,
@@ -117,6 +120,9 @@ export class WorkflowEngine {
    * Handle an event from the event system — check if it triggers any workflows
    */
   handleEvent(event: ClierEvent): void {
+    if (this.shutDown) {
+      return;
+    }
     for (const [name, wf] of this.workflows) {
       if (wf.manual || !wf.trigger_on || wf.trigger_on.length === 0) continue;
 
@@ -159,6 +165,10 @@ export class WorkflowEngine {
     const wf = this.workflows.get(name);
     if (!wf) {
       throw new Error(`Workflow "${name}" not found`);
+    }
+
+    if (this.shutDown) {
+      throw new Error(`Workflow "${name}" not started: the watcher stopped`);
     }
 
     if (this.activeRuns.has(name)) {
@@ -218,6 +228,30 @@ export class WorkflowEngine {
     this.emitWorkflowEvent(name, "cancelled");
 
     logger.info("Workflow cancelled", { name });
+  }
+
+  /**
+   * Cancel every running workflow, and start none from now on: the watcher is
+   * stopping, and every process with it.
+   *
+   * A cancelled run takes no further step, applies no on_failure and emits no
+   * event. Otherwise a stop that follows fails a step waiting for the stopped
+   * process's event, and the next step, or a workflow triggered by
+   * `<name>:failed`, starts a process in a pipeline that is gone, which nothing
+   * then stops.
+   */
+  shutdown(): void {
+    if (this.shutDown) {
+      return;
+    }
+    this.shutDown = true;
+    for (const [name, run] of this.activeRuns) {
+      run.status.status = "cancelled";
+      run.status.completedAt = Date.now();
+      run.status.error = "Cancelled: the watcher stopped";
+      run.abortController.abort();
+      logger.info("Workflow cancelled: the watcher stopped", { name });
+    }
   }
 
   /**
@@ -314,6 +348,15 @@ export class WorkflowEngine {
           stepState.completedAt = Date.now();
           stepState.error =
             error instanceof Error ? error.message : String(error);
+
+          if (this.shutDown) {
+            // Cancelled by shutdown(): no on_failure, which could run another
+            // step or emit <name>:failed
+            for (let j = i + 1; j < wf.steps.length; j++) {
+              status.steps[j]!.status = "skipped";
+            }
+            return;
+          }
 
           const failureAction = step.on_failure ?? wf.on_failure ?? "abort";
 

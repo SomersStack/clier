@@ -739,6 +739,11 @@ export class Watcher {
         this.signalHandlers = undefined;
       }
 
+      // End the workflows before anything they act on stops: a stop fails a step
+      // waiting for the stopped process's event, and its on_failure would start
+      // processes after the shutdown below, which nothing would then stop
+      this.workflowEngine?.shutdown();
+
       // Cancel all pending debounced operations
       this.debouncer?.cancelAll();
 

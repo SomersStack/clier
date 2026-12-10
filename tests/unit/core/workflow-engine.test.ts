@@ -1048,6 +1048,68 @@ describe("WorkflowEngine", () => {
     });
   });
 
+  describe("shutdown", () => {
+    // The watcher stopping, as clier stop and a config reload do
+    it.each(["abort", "continue", "skip_rest"] as const)(
+      "cancels a run, which takes no further step and emits nothing (on_failure %s)",
+      async (onFailure) => {
+        engine.loadWorkflows([
+          createWorkflow({
+            name: "in-flight",
+            on_failure: onFailure,
+            steps: [
+              { action: "await", event: "never:arriving" },
+              { action: "start", process: "frontend" },
+            ],
+          }),
+        ]);
+        const run = engine.triggerWorkflow("in-flight");
+
+        engine.shutdown();
+        await run;
+
+        expect(orchestrator.triggerStage).not.toHaveBeenCalled();
+        expect(vi.mocked(eventHandler.emit).mock.calls.map(([e]) => e)).toEqual(
+          ["in-flight:started"],
+        );
+        expect(
+          (engine.getStatus("in-flight") as WorkflowStatus).active,
+        ).toMatchObject({
+          status: "cancelled",
+          steps: [{ status: "failed" }, { status: "skipped" }],
+        });
+      },
+    );
+
+    it("starts no workflow afterwards", async () => {
+      engine.loadWorkflows([
+        createWorkflow({
+          name: "manual-wf",
+          manual: true,
+          steps: [{ action: "start", process: "frontend" }],
+        }),
+        createWorkflow({
+          name: "triggered-wf",
+          trigger_on: ["build:success"],
+          steps: [{ action: "start", process: "frontend" }],
+        }),
+      ]);
+
+      engine.shutdown();
+      engine.handleEvent({
+        name: "build:success",
+        processName: "build",
+        type: "success",
+        timestamp: Date.now(),
+      });
+
+      await expect(engine.triggerWorkflow("manual-wf")).rejects.toThrow(
+        'Workflow "manual-wf" not started: the watcher stopped',
+      );
+      expect(orchestrator.triggerStage).not.toHaveBeenCalled();
+    });
+  });
+
   describe("getStatus", () => {
     it("should return status of a specific workflow", () => {
       const wf = createWorkflow({

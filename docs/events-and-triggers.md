@@ -543,7 +543,7 @@ Workflows participate in the same event system as pipeline processes. They can b
 | `<name>:started` | Workflow begins executing |
 | `<name>:completed` | All steps finished successfully |
 | `<name>:failed` | A step failed (and `on_failure` caused abort) |
-| `<name>:cancelled` | Workflow was cancelled |
+| `<name>:cancelled` | Workflow was cancelled with `clier workflow cancel`. Stopping clier cancels a workflow without any event ([When Clier Stops](workflows.md#when-clier-stops)) |
 
 Workflows use `trigger_on` with the same AND logic as pipeline processes, and clear received events per-run using the same model.
 
