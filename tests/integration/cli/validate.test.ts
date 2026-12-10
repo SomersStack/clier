@@ -18,7 +18,7 @@ describe("validate command", () => {
 
   afterEach(async () => {
     // Clean up temporary directory
-    await rm(tempDir, { recursive: true, force: true });
+    await rm(tempDir, { recursive: true, force: true, maxRetries: 10 });
   });
 
   it("should validate a valid configuration file", async () => {

@@ -53,7 +53,7 @@ describe("status/logs integration", () => {
     } catch {
       /* ignore */
     }
-    await rm(tempDir, { recursive: true, force: true });
+    await rm(tempDir, { recursive: true, force: true, maxRetries: 10 });
   });
 
   /**

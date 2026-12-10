@@ -86,7 +86,7 @@ describe("requested stop integration", () => {
   afterEach(async () => {
     await watcher?.stop();
     watcher = undefined;
-    await rm(tempDir, { recursive: true, force: true });
+    await rm(tempDir, { recursive: true, force: true, maxRetries: 10 });
   });
 
   it("should neither emit crashed nor count a crash when a stop ends a service", async () => {

@@ -39,7 +39,7 @@ describe("start/stop integration", () => {
     } catch {
       /* ignore */
     }
-    await rm(tempDir, { recursive: true, force: true });
+    await rm(tempDir, { recursive: true, force: true, maxRetries: 10 });
   });
 
   it("should load config, start watcher, and expose daemon status via IPC", async () => {
